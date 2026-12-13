@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Environment & secrets
+.env
+.env.*
+
+# Packaged extensions
+*.zip
+*.crx
+*.pem
+
+# Test coverage
+coverage/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+
+# Gridlines visual audit captures
+.gridlines/
+
+# Playwright E2E artifacts
+playwright-report/
+test-results/

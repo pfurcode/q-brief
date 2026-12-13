@@ -1,0 +1,8 @@
+{
+  "extName": {
+    "message": "Q Brief: Monitor de colas para Jira Cloud"
+  },
+  "extDescription": {
+    "message": "Visor ligero de colas de Jira Cloud y JSM con detalles de incidencias, vista previa de imágenes y comentarios rápidos."
+  }
+}

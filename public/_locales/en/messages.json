@@ -1,0 +1,8 @@
+{
+  "extName": {
+    "message": "Q Brief: Queue Tracker for Jira Cloud"
+  },
+  "extDescription": {
+    "message": "Track Jira Cloud filters and JSM queues from your toolbar with live badges, image previews, worklogs, and safe commenting."
+  }
+}

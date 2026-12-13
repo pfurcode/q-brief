@@ -1,0 +1,8 @@
+{
+  "extName": {
+    "message": "Q Brief: Jira Cloud 队列追踪器"
+  },
+  "extDescription": {
+    "message": "轻量级 Jira Cloud 与 Jira Service Management 队列查看器、工单检查器、图片预览与快速评论工具。"
+  }
+}

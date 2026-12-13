@@ -1,0 +1,39 @@
+{
+  "name": "q-brief",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight Jira Cloud & JSM issue tracker Chrome extension (Manifest V3)",
+  "scripts": {
+    "dev": "vite build --watch",
+    "build": "vite build && node scripts/copy-licenses.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "icons": "node scripts/generate-icons.mjs",
+    "zip": "npm run build && node scripts/pack-zip.mjs"
+  },
+  "dependencies": {
+    "@atlaskit/tokens": "^7.0.0",
+    "lucide-react": "^0.511.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.27.0",
+    "@playwright/test": "^1.66.0",
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/chrome": "^0.0.326",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.5.0",
+    "eslint": "^9.27.0",
+    "prettier": "^3.5.3",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.32.1",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}
