@@ -57,7 +57,7 @@ English (localized in `en`, `de`, `fr`, `es`, `it`, `ja`, `ko`, `pt_BR`, `pl`, `
 | Screenshot 4 | 1280×800 | ✅ Created | `store-assets/screenshot-4-options.png` |
 | Screenshot 5 | 1280×800 | ✅ Created | `store-assets/screenshot-5-dark-mode.png` |
 | Small Promo Tile [RECOMMENDED] | 440×280 | ✅ Created | `store-assets/promo-small-440x280.png` |
-| Marquee Promo Tile | 1400×560 | ⬜ Not created | `store-assets/promo-marquee-1400x560.png` |
+| Marquee Promo Tile | 1400×560 | ✅ Created | `store-assets/promo-marquee-1400x560.png` |
 
 ### Screenshot Notes
 - **Screenshot 1 (Toolbar Popup Split View):** Show Q Brief's 800×600 split-pane popup with the queue rail on the left and issue detail on the right in Light theme.
