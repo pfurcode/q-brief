@@ -111,3 +111,7 @@ npm run zip
 
 Q Brief is open-source software licensed under the [MIT License](./LICENSE).
 See [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) for third-party attributions.
+
+---
+
+*Note: This software was created with the help of AI tools.*
