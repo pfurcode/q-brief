@@ -1,4 +1,5 @@
 import type { AdfMentionRef } from '../../core/adf/builder.ts';
+import { ApiError } from '../../core/api/client.ts';
 import {
   buildAssetsFieldPayload,
   fetchAssetsWorkspaceId,
@@ -11,12 +12,22 @@ import {
   deleteIssueWorklog,
   deleteJiraComment,
   getIssueDetail,
+  getIssueWatchers,
+  getMyself,
   transitionIssue,
+  unwatchIssue,
   updateIssueFields,
   updateIssueWorklog,
   updateJiraComment,
+  uploadIssueAttachment,
+  watchIssue,
 } from '../../core/api/jira.ts';
-import { addJsmComment, answerIssueApproval } from '../../core/api/jsm.ts';
+import {
+  addJsmComment,
+  addRequestParticipants,
+  answerIssueApproval,
+  removeRequestParticipants,
+} from '../../core/api/jsm.ts';
 import type { RuntimeMessage, RuntimeResponse } from '../../core/messaging/protocol.ts';
 import { getLocalState, updateLocalState } from '../../core/storage/repo.ts';
 import {
@@ -40,7 +51,51 @@ export type MutationMessage = Extract<
   | { type: 'UPDATE_ISSUE_FIELDS' }
   | { type: 'TRANSITION_ISSUE' }
   | { type: 'ASSIGN_ISSUE' }
+  | { type: 'TOGGLE_WATCH' }
+  | { type: 'ADD_JSM_PARTICIPANT' }
+  | { type: 'REMOVE_JSM_PARTICIPANT' }
+  | { type: 'UPLOAD_ATTACHMENT' }
 >;
+
+const MAX_UPLOAD_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+function decodeAttachmentBase64(dataBase64: string): Uint8Array {
+  if (typeof dataBase64 !== 'string' || !dataBase64.trim()) {
+    throw new ApiError('VALIDATION_ERROR', 'Attachment data is required.');
+  }
+  const trimmed = dataBase64.trim();
+  const commaIdx = trimmed.indexOf(',');
+  const rawBase64 =
+    trimmed.startsWith('data:') && commaIdx !== -1
+      ? trimmed.slice(commaIdx + 1).trim()
+      : trimmed;
+
+  // Reject oversized base64 strings before decoding into memory.
+  const maxBase64Len = Math.ceil((MAX_UPLOAD_ATTACHMENT_BYTES * 4) / 3) + 4;
+  if (rawBase64.length > maxBase64Len) {
+    throw new ApiError('VALIDATION_ERROR', 'Attachment exceeds the 10 MB size limit.');
+  }
+
+  let binary: string;
+  try {
+    binary = atob(rawBase64);
+  } catch {
+    throw new ApiError('VALIDATION_ERROR', 'Invalid base64 attachment payload.');
+  }
+
+  if (binary.length === 0) {
+    throw new ApiError('VALIDATION_ERROR', 'Attachment file cannot be empty.');
+  }
+  if (binary.length > MAX_UPLOAD_ATTACHMENT_BYTES) {
+    throw new ApiError('VALIDATION_ERROR', 'Attachment exceeds the 10 MB size limit.');
+  }
+
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 
 function sanitizeMentions(raw: unknown, maxCount: number): AdfMentionRef[] | undefined {
   if (!Array.isArray(raw)) {
@@ -438,6 +493,7 @@ export async function handleMutationMessage(
           {
             ...(message.priority ? { priority: { id: message.priority.id } } : {}),
             ...(message.labels !== undefined ? { labels: message.labels } : {}),
+            ...(message.dueDate !== undefined ? { duedate: message.dueDate } : {}),
           },
           ctx.credentials,
         );
@@ -540,6 +596,95 @@ export async function handleMutationMessage(
         });
 
         return { ok: true, data: { assigned: true } };
+      } catch (error) {
+        return { ok: false, error: normalizeError(error) };
+      }
+    }
+
+    case 'TOGGLE_WATCH': {
+      try {
+        const ctx = await loadSiteContext();
+        if (!ctx.ok) {
+          return ctx;
+        }
+        if (message.watch) {
+          await watchIssue(ctx.site, message.issueKey, ctx.credentials);
+        } else {
+          const local = await getLocalState();
+          let accountId = local.currentUser?.accountId;
+          if (!accountId) {
+            const myself = await getMyself(ctx.site, ctx.credentials);
+            accountId = myself.accountId;
+          }
+          await unwatchIssue(ctx.site, message.issueKey, accountId, ctx.credentials);
+        }
+
+        const watchers = await getIssueWatchers(ctx.site, message.issueKey, ctx.credentials).catch(
+          () => ({
+            isWatching: message.watch,
+            watchCount: message.watch ? 1 : 0,
+          }),
+        );
+        return { ok: true, data: watchers };
+      } catch (error) {
+        return { ok: false, error: normalizeError(error) };
+      }
+    }
+
+    case 'ADD_JSM_PARTICIPANT': {
+      try {
+        const ctx = await loadSiteContext();
+        if (!ctx.ok) {
+          return ctx;
+        }
+        const participants = await addRequestParticipants(
+          ctx.site,
+          message.issueKey,
+          [message.accountId],
+          ctx.credentials,
+        );
+        return { ok: true, data: participants };
+      } catch (error) {
+        return { ok: false, error: normalizeError(error) };
+      }
+    }
+
+    case 'REMOVE_JSM_PARTICIPANT': {
+      try {
+        const ctx = await loadSiteContext();
+        if (!ctx.ok) {
+          return ctx;
+        }
+        const participants = await removeRequestParticipants(
+          ctx.site,
+          message.issueKey,
+          [message.accountId],
+          ctx.credentials,
+        );
+        return { ok: true, data: participants };
+      } catch (error) {
+        return { ok: false, error: normalizeError(error) };
+      }
+    }
+
+    case 'UPLOAD_ATTACHMENT': {
+      try {
+        const ctx = await loadSiteContext();
+        if (!ctx.ok) {
+          return ctx;
+        }
+        const bytes = decodeAttachmentBase64(message.dataBase64);
+        const uploaded = await uploadIssueAttachment(
+          ctx.site,
+          message.issueKey,
+          {
+            filename: message.filename,
+            mimeType: message.mimeType || 'application/octet-stream',
+            bytes,
+          },
+          ctx.credentials,
+        );
+        return { ok: true, data: uploaded };
       } catch (error) {
         return { ok: false, error: normalizeError(error) };
       }

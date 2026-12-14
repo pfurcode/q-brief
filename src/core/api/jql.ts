@@ -32,6 +32,12 @@ export const JQL_PRESETS: readonly JqlPreset[] = [
     description: 'Open issues you reported, ordered by most recently updated.',
     jql: 'reporter = currentUser() AND statusCategory != Done ORDER BY updated DESC',
   },
+  {
+    id: 'waiting-for-my-approval',
+    name: 'Waiting for My Approval',
+    description: 'JSM requests currently awaiting your approval decision.',
+    jql: 'approval = myPending() ORDER BY updated DESC',
+  },
 ] as const;
 
 export const BOUNDING_FIELDS = [
@@ -48,6 +54,7 @@ export const BOUNDING_FIELDS = [
   'id',
   'watcher',
   'creator',
+  'approval',
 ] as const;
 
 const BOUNDING_CLAUSE_RE = new RegExp(

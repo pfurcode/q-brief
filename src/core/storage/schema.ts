@@ -83,6 +83,9 @@ export type SupportedLocale =
   | 'zh_CN';
 export type LocaleSetting = 'auto' | SupportedLocale;
 
+export const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
+export const DEFAULT_PAGE_SIZE = 25;
+
 export interface DisplayOptions {
   /** Show Labels row in ticket Details card */
   showLabels: boolean;
@@ -108,6 +111,8 @@ export interface DisplayOptions {
   listShowPriority: boolean;
   /** Show relative Updated timestamp on each row in the issue list */
   listShowUpdated: boolean;
+  /** Number of issues displayed per page in the popup issue list */
+  pageSize: number;
 }
 
 export const DEFAULT_DISPLAY_OPTIONS: DisplayOptions = {
@@ -123,6 +128,7 @@ export const DEFAULT_DISPLAY_OPTIONS: DisplayOptions = {
   listShowAssignee: true,
   listShowPriority: true,
   listShowUpdated: true,
+  pageSize: DEFAULT_PAGE_SIZE,
 };
 
 export interface SyncStorageSchema {
@@ -653,6 +659,10 @@ export function sanitizeDisplayOptions(raw: unknown): DisplayOptions {
     return { ...DEFAULT_DISPLAY_OPTIONS };
   }
   const src = raw as Partial<Record<keyof DisplayOptions, unknown>>;
+  const pageSize =
+    typeof src.pageSize === 'number' && Number.isFinite(src.pageSize)
+      ? Math.min(100, Math.max(10, Math.round(src.pageSize)))
+      : DEFAULT_PAGE_SIZE;
   return {
     showLabels: typeof src.showLabels === 'boolean' ? src.showLabels : DEFAULT_DISPLAY_OPTIONS.showLabels,
     showReporter:
@@ -687,6 +697,7 @@ export function sanitizeDisplayOptions(raw: unknown): DisplayOptions {
       typeof src.listShowUpdated === 'boolean'
         ? src.listShowUpdated
         : DEFAULT_DISPLAY_OPTIONS.listShowUpdated,
+    pageSize,
   };
 }
 

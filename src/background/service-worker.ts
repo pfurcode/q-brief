@@ -258,6 +258,10 @@ async function handleMessage(message: RuntimeMessage): Promise<RuntimeResponse<u
     case 'UPDATE_ISSUE_FIELDS':
     case 'TRANSITION_ISSUE':
     case 'ASSIGN_ISSUE':
+    case 'TOGGLE_WATCH':
+    case 'ADD_JSM_PARTICIPANT':
+    case 'REMOVE_JSM_PARTICIPANT':
+    case 'UPLOAD_ATTACHMENT':
       return handleMutationMessage(message);
 
     case 'MARK_READ': {

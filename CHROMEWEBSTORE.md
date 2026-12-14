@@ -1,6 +1,6 @@
 # Chrome Web Store Listing: Q Brief
 
-> Last Updated: 2026-12-13
+> Last Updated: 2026-12-14
 
 ## Store Listing
 
@@ -20,6 +20,7 @@ Key features:
 - Inspect full issue details, formatted descriptions, JSM SLA timers, related issues, and inline image attachment previews with a full-size lightbox
 - Post, edit, and delete comments with formatting tools and @mentions. JSM comments default to Internal note, with an explicit toggle to reply to customers
 - Transition statuses (including required screen fields), assign or reassign tickets, update priority or labels, and log, edit, or delete worklogs with time tracking
+- Act on JSM approvals right from a prominent top banner, watch or unwatch issues, manage JSM request participants, edit due dates, inspect JSM request types, upload attachments, and browse full queues with sticky pagination
 - Schedule quiet hours so background polling and optional desktop alerts run only during your working days and hours
 - Available in 10 languages (English, German, French, Spanish, Italian, Japanese, Korean, Portuguese (Brazil), Polish, and Chinese (Simplified)) with Light, Dark, and Auto themes
 
@@ -117,6 +118,7 @@ Pawel Furman
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 2.1.0 | 2026-12-14 | JSM Approvals banner with approve/decline actions, full queue loading with sticky pagination, Watch/Unwatch toggle, JSM Request Participants editor, Due date editing & JSM Request type display, and direct Attachment upload. | Ready for release |
 | 2.0.0 | 2026-12-13 | Initial Q Brief release: split-pane toolbar popup, Omnibox (`q `) ticket search, toolbar & selection context menus, native JSM queue support & SLAs, inline image attachment previews with lightbox, comment composer + inline edit/delete with JSM Internal note default, worklog logging/edit/delete and time tracking, status transitions with required screen fields, Spaces filtering, work-hours scheduling, Light/Dark/Auto themes, optional interactive desktop notifications, and 10-language localization (`en`, `de`, `fr`, `es`, `it`, `ja`, `ko`, `pt_BR`, `pl`, `zh_CN`). | Ready for assets |
 
 ## Review Notes

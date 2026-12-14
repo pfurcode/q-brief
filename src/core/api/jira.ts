@@ -10,6 +10,7 @@ export {
   type IssuePermissions,
   type IssueTimeTracking,
   type IssueTransition,
+  type IssueWatchers,
   type IssueWorklogEntry,
   type JiraFilter,
   type JiraPriority,
@@ -44,6 +45,7 @@ export {
   getIssueChangelog,
   getIssueDetail,
   getIssuePermissions,
+  getIssueWatchers,
   getIssueWorklogs,
   getMyself,
   getPriorities,
@@ -61,9 +63,12 @@ export {
   searchAssignableUsers,
   searchMentionUsers,
   transitionIssue,
+  unwatchIssue,
   updateIssueFields,
   updateIssueWorklog,
   updateJiraComment,
+  uploadIssueAttachment,
+  watchIssue,
 } from './jira/actions.ts';
 
 export { getSiteBranding } from './jira/branding.ts';

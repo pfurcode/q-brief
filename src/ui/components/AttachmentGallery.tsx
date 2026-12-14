@@ -6,17 +6,21 @@ import {
   Image as ImageIcon,
   Loader2,
   Paperclip,
+  Upload,
   X,
   ZoomIn,
 } from 'lucide-react';
 import { sanitizeImageUrl } from '../../core/adf/sanitize.ts';
 import type { IssueAttachment } from '../../core/api/jira.ts';
 import { sendRuntimeMessage } from '../../core/messaging/bus.ts';
-import { AdsBadge } from './ads/index.ts';
+import { AdsBadge, AdsButton } from './ads/index.ts';
 
 export interface AttachmentGalleryProps {
   attachments: readonly IssueAttachment[];
   issueUrl?: string | null;
+  canUpload?: boolean;
+  uploading?: boolean;
+  onUploadFiles?: (files: FileList) => void;
   labels?: {
     attachments?: string;
     previewImage?: string;
@@ -25,6 +29,8 @@ export interface AttachmentGalleryProps {
     previousImage?: string;
     nextImage?: string;
     previewUnavailable?: string;
+    uploadAttachment?: string;
+    uploadingAttachment?: string;
   };
 }
 
@@ -509,9 +515,13 @@ function ImageLightbox({
 export function AttachmentGallery({
   attachments,
   issueUrl,
+  canUpload = false,
+  uploading = false,
+  onUploadFiles,
   labels,
 }: AttachmentGalleryProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const resolvedLabels: Required<NonNullable<AttachmentGalleryProps['labels']>> = {
     attachments: labels?.attachments ?? 'Attachments',
@@ -521,6 +531,8 @@ export function AttachmentGallery({
     previousImage: labels?.previousImage ?? 'Previous image',
     nextImage: labels?.nextImage ?? 'Next image',
     previewUnavailable: labels?.previewUnavailable ?? 'Preview unavailable. Open in Jira to view.',
+    uploadAttachment: labels?.uploadAttachment ?? 'Upload',
+    uploadingAttachment: labels?.uploadingAttachment ?? 'Uploading…',
   };
 
   const { imageAttachments, otherAttachments } = useMemo(() => {
@@ -536,26 +548,61 @@ export function AttachmentGallery({
     return { imageAttachments: imgs, otherAttachments: others };
   }, [attachments]);
 
-  if (attachments.length === 0) {
+  if (attachments.length === 0 && !canUpload) {
     return null;
   }
 
   return (
     <section className="flex flex-col gap-2">
-      <h2
-        className="text-[13px] font-semibold inline-flex items-center gap-1.5 m-0"
-        style={{ color: 'var(--ds-text)' }}
-      >
-        <Paperclip
-          className="w-3.5 h-3.5"
-          style={{ color: 'var(--ds-icon-subtle)' }}
-          aria-hidden="true"
-        />
-        <span>{resolvedLabels.attachments}</span>
-        <AdsBadge appearance="default" max={99}>
-          {attachments.length}
-        </AdsBadge>
-      </h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2
+          className="text-[13px] font-semibold inline-flex items-center gap-1.5 m-0"
+          style={{ color: 'var(--ds-text)' }}
+        >
+          <Paperclip
+            className="w-3.5 h-3.5"
+            style={{ color: 'var(--ds-icon-subtle)' }}
+            aria-hidden="true"
+          />
+          <span>{resolvedLabels.attachments}</span>
+          <AdsBadge appearance="default" max={99}>
+            {attachments.length}
+          </AdsBadge>
+        </h2>
+
+        {canUpload && onUploadFiles && (
+          <>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              aria-label={resolvedLabels.uploadAttachment}
+              className="hidden"
+              onChange={(e) => {
+                const files = e.currentTarget.files;
+                if (files && files.length > 0) {
+                  onUploadFiles(files);
+                }
+                e.currentTarget.value = '';
+              }}
+            />
+            <AdsButton
+              appearance="subtle"
+              spacing="compact"
+              isLoading={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              aria-label={
+                uploading ? resolvedLabels.uploadingAttachment : resolvedLabels.uploadAttachment
+              }
+              iconBefore={
+                <Upload className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} aria-hidden="true" />
+              }
+            >
+              {uploading ? resolvedLabels.uploadingAttachment : resolvedLabels.uploadAttachment}
+            </AdsButton>
+          </>
+        )}
+      </div>
 
       {imageAttachments.length > 0 && (
         <div className="grid grid-cols-3 gap-2">

@@ -39,6 +39,32 @@ export const LOCAL_FIELD_ASSET_IDS_KEY = 'qbrief_local_field_asset_ids_v2';
 
 const SAFE_WORKSPACE_ID_RE = /^[A-Za-z0-9_-]+$/;
 const MAX_SYNC_SPACES_BYTES = 7_200;
+const QUOTA_FALLBACK_MAX_ISSUES_PER_QUEUE = 200;
+
+function isQuotaExceededError(error: unknown): boolean {
+  if (!error) return false;
+  const name = error instanceof Error ? error.name : '';
+  const message = error instanceof Error ? error.message : String(error);
+  return name === 'QuotaExceededError' || /quota|QUOTA_BYTES|exceeded/i.test(message);
+}
+
+function trimSnapshotsForQuota(
+  snapshots: Record<string, QueueSnapshot>,
+  maxIssuesPerQueue = QUOTA_FALLBACK_MAX_ISSUES_PER_QUEUE,
+): Record<string, QueueSnapshot> {
+  const trimmed: Record<string, QueueSnapshot> = {};
+  for (const [queueId, snapshot] of Object.entries(snapshots)) {
+    if (snapshot.issues.length > maxIssuesPerQueue) {
+      trimmed[queueId] = {
+        ...snapshot,
+        issues: snapshot.issues.slice(0, maxIssuesPerQueue),
+      };
+    } else {
+      trimmed[queueId] = snapshot;
+    }
+  }
+  return trimmed;
+}
 
 const ALL_SYNC_READ_KEYS = [...SYNC_SHARD_KEYS, SYNC_STORAGE_KEY];
 const ALL_LOCAL_READ_KEYS = [
@@ -330,7 +356,7 @@ export async function setLocalState(next: LocalStorageSchema): Promise<void> {
   await enqueueLocalWrite(async () => {
     const merged = mergeLocalState(next);
     const { commentDrafts, snapshots, assetLabels, fieldAssetIds, ...rest } = merged;
-    await chrome.storage.local.set({
+    const payload = {
       [LOCAL_STORAGE_KEY]: {
         ...rest,
         commentDrafts: {},
@@ -343,7 +369,18 @@ export async function setLocalState(next: LocalStorageSchema): Promise<void> {
       [LOCAL_SNAPSHOTS_KEY]: snapshots,
       [LOCAL_ASSET_LABELS_KEY]: assetLabels,
       [LOCAL_FIELD_ASSET_IDS_KEY]: fieldAssetIds,
-    });
+    };
+    try {
+      await chrome.storage.local.set(payload);
+    } catch (error) {
+      if (!isQuotaExceededError(error)) {
+        throw error;
+      }
+      await chrome.storage.local.set({
+        ...payload,
+        [LOCAL_SNAPSHOTS_KEY]: trimSnapshotsForQuota(snapshots),
+      });
+    }
   });
 }
 
@@ -432,7 +469,19 @@ export async function updateLocalState(
     }
 
     if (Object.keys(payload).length > 0) {
-      await chrome.storage.local.set(payload);
+      try {
+        await chrome.storage.local.set(payload);
+      } catch (error) {
+        if (!isQuotaExceededError(error)) {
+          throw error;
+        }
+        const trimmedSnapshots = trimSnapshotsForQuota(snapshots);
+        await chrome.storage.local.set({
+          ...payload,
+          [LOCAL_SNAPSHOTS_KEY]: trimmedSnapshots,
+        });
+        return { ...next, snapshots: trimmedSnapshots };
+      }
     }
     return next;
   });

@@ -3,10 +3,16 @@ import type { AdfDoc } from '../adf/types.ts';
 import { ApiError } from '../api/client.ts';
 import { getIssueDetail } from '../api/jira.ts';
 import {
+  addRequestParticipants,
+  answerIssueApproval,
   discoverJsmQueues,
   fetchJsmQueueIssues,
+  getIssueApprovals,
+  getJsmRequestType,
+  getRequestParticipants,
   getRequestSla,
   listServiceDesks,
+  removeRequestParticipants,
 } from '../api/jsm.ts';
 import type { SiteConfig } from '../storage/schema.ts';
 
@@ -476,7 +482,7 @@ describe('getIssueDetail', () => {
     const detail = await getIssueDetail(SITE, 'IT-42', undefined, mockFetch);
 
     expect(mockFetch.mock.calls[0][0]).toBe(
-      'https://acme.atlassian.net/rest/api/3/issue/IT-42?fields=summary,description,status,priority,assignee,reporter,issuetype,comment,created,updated,project,labels,parent,subtasks,issuelinks,attachment,timetracking',
+      'https://acme.atlassian.net/rest/api/3/issue/IT-42?fields=summary,description,status,priority,assignee,reporter,issuetype,comment,created,updated,duedate,project,labels,parent,subtasks,issuelinks,attachment,timetracking',
     );
     expect(detail.key).toBe('IT-42');
     expect(detail.description).toEqual(descriptionDoc);
@@ -521,5 +527,270 @@ describe('getIssueDetail', () => {
         isInternal: false,
       },
     ]);
+  });
+});
+
+describe('JSM approvals API', () => {
+  it('fetches and normalizes issue approvals', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        values: [
+          {
+            id: '42',
+            name: 'Change Advisory Board',
+            finalDecision: 'pending',
+            canAnswerApproval: true,
+            createdDate: { iso8601: '2026-02-01T09:00:00Z' },
+            approvers: [
+              {
+                approver: {
+                  accountId: 'acc-1',
+                  displayName: 'Alex Rivera',
+                  avatarUrls: { '32x32': 'https://acme.atlassian.net/alex.png' },
+                },
+                approverDecision: 'pending',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const approvals = await getIssueApprovals(SITE, 'SUP-101', undefined, mockFetch);
+    expect(approvals).toEqual([
+      {
+        id: '42',
+        name: 'Change Advisory Board',
+        finalDecision: 'pending',
+        canAnswerApproval: true,
+        created: '2026-02-01T09:00:00Z',
+        approvers: [
+          {
+            accountId: 'acc-1',
+            displayName: 'Alex Rivera',
+            avatarUrl: 'https://acme.atlassian.net/alex.png',
+            decision: 'pending',
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('returns an empty list gracefully when JSM approvals endpoint returns 403 or 404', async () => {
+    const mock403 = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({}, 403));
+    const mock404 = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({}, 404));
+
+    expect(await getIssueApprovals(SITE, 'ENG-1', undefined, mock403)).toEqual([]);
+    expect(await getIssueApprovals(SITE, 'ENG-1', undefined, mock404)).toEqual([]);
+  });
+
+  it('submits an approval decision and returns the normalized updated entry', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        id: '42',
+        name: 'Change Advisory Board',
+        finalDecision: 'approved',
+        canAnswerApproval: false,
+        completedDate: { iso8601: '2026-02-01T10:00:00Z' },
+        approvers: [
+          {
+            approver: { accountId: 'acc-1', displayName: 'Alex Rivera' },
+            approverDecision: 'approved',
+          },
+        ],
+      }),
+    );
+
+    const updated = await answerIssueApproval(SITE, 'SUP-101', '42', 'approve', undefined, mockFetch);
+    expect(updated.finalDecision).toBe('approved');
+    expect(updated.canAnswerApproval).toBe(false);
+    expect(updated.completed).toBe('2026-02-01T10:00:00Z');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://acme.atlassian.net/rest/servicedeskapi/request/SUP-101/approval/42');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ decision: 'approve' });
+  });
+});
+
+describe('recursive JSM discovery pagination', () => {
+  it('paginates across multiple service desk and queue pages and isolates per-desk 403s', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/servicedesk?start=0&limit=50')) {
+        return jsonResponse({
+          values: [{ id: '1', projectId: '10', projectName: 'IT', projectKey: 'IT' }],
+          isLastPage: false,
+        });
+      }
+      if (url.includes('/servicedesk?start=1&limit=50')) {
+        return jsonResponse({
+          values: [{ id: '2', projectId: '20', projectName: 'Restricted', projectKey: 'RES' }],
+          isLastPage: true,
+        });
+      }
+      if (url.includes('/servicedesk/1/queue?includeCount=true&start=0&limit=50')) {
+        return jsonResponse({
+          values: [{ id: '10', name: 'All open', jql: 'resolution = Unresolved', issueCount: 12 }],
+          isLastPage: false,
+        });
+      }
+      if (url.includes('/servicedesk/1/queue?includeCount=true&start=1&limit=50')) {
+        return jsonResponse({
+          values: [{ id: '11', name: 'Unassigned', jql: 'assignee is EMPTY', issueCount: 4 }],
+          isLastPage: true,
+        });
+      }
+      if (url.includes('/servicedesk/2/queue')) {
+        return jsonResponse({}, 403);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const result = await discoverJsmQueues(SITE, undefined, mockFetch);
+    expect(result.available).toBe(true);
+    expect(result.serviceDesks).toHaveLength(2);
+    expect(result.serviceDesks[0].queues.map((q) => q.id)).toEqual(['10', '11']);
+    expect(result.serviceDesks[1].queues).toEqual([]);
+  });
+});
+
+describe('JSM request participants API', () => {
+  it('getRequestParticipants fetches and normalizes participants', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        values: [
+          {
+            accountId: 'acc-1',
+            displayName: 'Alice Customer',
+            _links: {
+              avatarUrls: { '48x48': 'https://acme.atlassian.net/alice48.png' },
+            },
+          },
+          {
+            accountId: 'acc-2',
+            displayName: 'Bob Stakeholder',
+            avatarUrls: { '32x32': 'https://acme.atlassian.net/bob32.png' },
+          },
+          {
+            accountId: 'acc-1',
+            displayName: 'Alice Duplicate',
+          },
+        ],
+      }),
+    );
+
+    const participants = await getRequestParticipants(SITE, 'SUP-101', undefined, mockFetch);
+    expect(mockFetch.mock.calls[0][0]).toBe(
+      'https://acme.atlassian.net/rest/servicedeskapi/request/SUP-101/participant?limit=50',
+    );
+    expect(participants).toEqual([
+      {
+        accountId: 'acc-1',
+        displayName: 'Alice Customer',
+        avatarUrl: 'https://acme.atlassian.net/alice48.png',
+      },
+      {
+        accountId: 'acc-2',
+        displayName: 'Bob Stakeholder',
+        avatarUrl: 'https://acme.atlassian.net/bob32.png',
+      },
+    ]);
+  });
+
+  it('getRequestParticipants returns [] gracefully on 403/404 and rethrows 401', async () => {
+    const mock403 = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({}, 403));
+    const mock404 = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({}, 404));
+    const mock401 = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({}, 401));
+
+    expect(await getRequestParticipants(SITE, 'ENG-1', undefined, mock403)).toEqual([]);
+    expect(await getRequestParticipants(SITE, 'ENG-1', undefined, mock404)).toEqual([]);
+    await expect(getRequestParticipants(SITE, 'ENG-1', undefined, mock401)).rejects.toMatchObject({
+      code: 'SESSION_EXPIRED',
+    });
+  });
+
+  it('addRequestParticipants posts accountIds and returns normalized participants', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        values: [
+          {
+            accountId: 'acc-3',
+            displayName: 'Carol Ops',
+            avatarUrls: { '48x48': 'https://acme.atlassian.net/carol.png' },
+          },
+        ],
+      }),
+    );
+
+    const updated = await addRequestParticipants(
+      SITE,
+      'SUP-101',
+      ['acc-3', ' acc-3 '],
+      undefined,
+      mockFetch,
+    );
+    expect(updated).toEqual([
+      {
+        accountId: 'acc-3',
+        displayName: 'Carol Ops',
+        avatarUrl: 'https://acme.atlassian.net/carol.png',
+      },
+    ]);
+    const [url, init] = mockFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://acme.atlassian.net/rest/servicedeskapi/request/SUP-101/participant');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ accountIds: ['acc-3'] });
+  });
+
+  it('removeRequestParticipants sends DELETE with accountIds and validates non-empty list', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        values: [
+          {
+            accountId: 'acc-1',
+            displayName: 'Alice Customer',
+          },
+        ],
+      }),
+    );
+
+    const remaining = await removeRequestParticipants(
+      SITE,
+      'SUP-101',
+      ['acc-2'],
+      undefined,
+      mockFetch,
+    );
+    expect(remaining).toEqual([{ accountId: 'acc-1', displayName: 'Alice Customer' }]);
+    const [url, init] = mockFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://acme.atlassian.net/rest/servicedeskapi/request/SUP-101/participant');
+    expect(init.method).toBe('DELETE');
+    expect(JSON.parse(String(init.body))).toEqual({ accountIds: ['acc-2'] });
+
+    await expect(
+      removeRequestParticipants(SITE, 'SUP-101', ['  '], undefined, mockFetch),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  });
+});
+
+describe('getJsmRequestType', () => {
+  it('requests ?expand=requestType and returns trimmed requestType.name', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        requestType: { name: '  IT Support Request  ' },
+      }),
+    );
+
+    const requestType = await getJsmRequestType(SITE, 'SUP-101', undefined, mockFetch);
+    expect(mockFetch.mock.calls[0][0]).toBe(
+      'https://acme.atlassian.net/rest/servicedeskapi/request/SUP-101?expand=requestType',
+    );
+    expect(requestType).toBe('IT Support Request');
+  });
+
+  it('returns undefined gracefully on 404', async () => {
+    const mock404 = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({}, 404));
+    expect(await getJsmRequestType(SITE, 'ENG-1', undefined, mock404)).toBeUndefined();
   });
 });

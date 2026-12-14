@@ -10,7 +10,12 @@ import {
   type SiteConfig,
   type SyncStorageSchema,
 } from '../../core/storage/schema.ts';
-import { isPollableQueue, pollSingleQueue, runPollCycle } from '../poller.ts';
+import {
+  MAX_FETCHED_ISSUES_PER_QUEUE,
+  isPollableQueue,
+  pollSingleQueue,
+  runPollCycle,
+} from '../poller.ts';
 
 const SITE: SiteConfig = {
   id: 'site-1',
@@ -97,8 +102,8 @@ describe('pollSingleQueue', () => {
         size: 2,
         start: 0,
         limit: 50,
-        isLastPage: false,
-        total: 14,
+        isLastPage: true,
+        total: 2,
         values: [makeRawIssue('SD-101'), makeRawIssue('SD-102')],
       }),
     );
@@ -121,11 +126,90 @@ describe('pollSingleQueue', () => {
     expect(init?.method).toBe('GET');
 
     expect(snapshot.queueId).toBe('jsm-q1');
-    expect(snapshot.totalCount).toBe(14);
+    expect(snapshot.totalCount).toBe(2);
+    expect(snapshot.nextPageToken).toBeUndefined();
     expect(snapshot.issues).toHaveLength(2);
     expect(snapshot.issues[0].key).toBe('SD-101');
     expect(snapshot.issues[0].isJsmRequest).toBe(true);
     expect(snapshot.issues[1].isJsmRequest).toBe(true);
+  });
+
+  it('recursively paginates JSM queues until isLastPage and deduplicates by key', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          size: 2,
+          start: 0,
+          limit: 50,
+          isLastPage: false,
+          total: 3,
+          values: [makeRawIssue('SD-101'), makeRawIssue('SD-102')],
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          size: 2,
+          start: 2,
+          limit: 50,
+          isLastPage: true,
+          total: 3,
+          values: [makeRawIssue('SD-102'), makeRawIssue('SD-103')],
+        }),
+      );
+
+    const queue = makeQueue({
+      id: 'jsm-multi',
+      kind: 'jsm_queue',
+      serviceDeskId: '7',
+      jsmQueueId: '23',
+    });
+
+    const snapshot = await pollSingleQueue(SITE, queue, undefined, fetchMock);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://acme.atlassian.net/rest/servicedeskapi/servicedesk/7/queue/23/issue?start=0&limit=50',
+    );
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      'https://acme.atlassian.net/rest/servicedeskapi/servicedesk/7/queue/23/issue?start=2&limit=50',
+    );
+    expect(snapshot.issues.map((i) => i.key)).toEqual(['SD-101', 'SD-102', 'SD-103']);
+    expect(snapshot.totalCount).toBe(3);
+    expect(snapshot.nextPageToken).toBeUndefined();
+  });
+
+  it('stops paginating JSM queues at MAX_FETCHED_ISSUES_PER_QUEUE and preserves offset nextPageToken', async () => {
+    const pagesNeeded = Math.ceil(MAX_FETCHED_ISSUES_PER_QUEUE / 50);
+    const fetchMock = vi.fn<typeof fetch>();
+    for (let p = 0; p < pagesNeeded; p += 1) {
+      const start = p * 50;
+      const values = Array.from({ length: 50 }, (_, idx) => makeRawIssue(`SD-${start + idx + 1}`));
+      fetchMock.mockResolvedValueOnce(
+        makeJsonResponse({
+          size: 50,
+          start,
+          limit: 50,
+          isLastPage: false,
+          total: 1250,
+          values,
+        }),
+      );
+    }
+
+    const queue = makeQueue({
+      id: 'jsm-capped',
+      kind: 'jsm_queue',
+      serviceDeskId: '7',
+      jsmQueueId: '23',
+    });
+
+    const snapshot = await pollSingleQueue(SITE, queue, undefined, fetchMock);
+
+    expect(fetchMock).toHaveBeenCalledTimes(pagesNeeded);
+    expect(snapshot.issues).toHaveLength(MAX_FETCHED_ISSUES_PER_QUEUE);
+    expect(snapshot.totalCount).toBe(1250);
+    expect(snapshot.nextPageToken).toBe(String(MAX_FETCHED_ISSUES_PER_QUEUE));
   });
 
   it('throws VALIDATION_ERROR when a JSM queue is missing IDs', async () => {
@@ -159,17 +243,22 @@ describe('pollSingleQueue', () => {
     expect((err as ApiError).retryAfterMs).toBe(60_000);
   });
 
-  it('polls a JQL queue and queries approximate count when paginated', async () => {
+  it('recursively paginates a JQL queue, deduplicates by key, and computes exact totalCount without approximate count', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
         makeJsonResponse({
-          issues: [makeRawIssue('ENG-1')],
+          issues: [makeRawIssue('ENG-1'), makeRawIssue('ENG-2')],
           nextPageToken: 'tok-2',
           isLast: false,
         }),
       )
-      .mockResolvedValueOnce(makeJsonResponse({ count: 88 }));
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          issues: [makeRawIssue('ENG-2'), makeRawIssue('ENG-3')],
+          isLast: true,
+        }),
+      );
 
     const queue = makeQueue({
       id: 'jql-q1',
@@ -180,11 +269,74 @@ describe('pollSingleQueue', () => {
     const snapshot = await pollSingleQueue(SITE, queue, undefined, fetchMock);
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as {
+      maxResults: number;
+      nextPageToken?: string;
+    };
+    const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
+      maxResults: number;
+      nextPageToken?: string;
+    };
+    expect(firstBody.maxResults).toBe(100);
+    expect(firstBody.nextPageToken).toBeUndefined();
+    expect(secondBody.maxResults).toBe(100);
+    expect(secondBody.nextPageToken).toBe('tok-2');
+
     expect(snapshot.queueId).toBe('jql-q1');
-    expect(snapshot.totalCount).toBe(88);
-    expect(snapshot.nextPageToken).toBe('tok-2');
-    expect(snapshot.issues).toHaveLength(1);
-    expect(snapshot.issues[0].key).toBe('ENG-1');
+    expect(snapshot.totalCount).toBe(3);
+    expect(snapshot.nextPageToken).toBeUndefined();
+    expect(snapshot.issues.map((i) => i.key)).toEqual(['ENG-1', 'ENG-2', 'ENG-3']);
+  });
+
+  it('stops paginating JQL queues at MAX_FETCHED_ISSUES_PER_QUEUE, preserves nextPageToken, and queries approximate count', async () => {
+    const pagesNeeded = Math.ceil(MAX_FETCHED_ISSUES_PER_QUEUE / 100);
+    const fetchMock = vi.fn<typeof fetch>();
+    for (let p = 0; p < pagesNeeded; p += 1) {
+      const start = p * 100;
+      const issues = Array.from({ length: 100 }, (_, idx) => makeRawIssue(`ENG-${start + idx + 1}`));
+      fetchMock.mockResolvedValueOnce(
+        makeJsonResponse({
+          issues,
+          nextPageToken: `tok-${p + 2}`,
+          isLast: false,
+        }),
+      );
+    }
+    fetchMock.mockResolvedValueOnce(makeJsonResponse({ count: 1420 }));
+
+    const queue = makeQueue({
+      id: 'jql-capped',
+      kind: 'jql',
+      jql: 'project = ENG',
+    });
+
+    const snapshot = await pollSingleQueue(SITE, queue, undefined, fetchMock);
+
+    expect(fetchMock).toHaveBeenCalledTimes(pagesNeeded + 1);
+    expect(snapshot.issues).toHaveLength(MAX_FETCHED_ISSUES_PER_QUEUE);
+    expect(snapshot.nextPageToken).toBe(`tok-${pagesNeeded + 1}`);
+    expect(snapshot.totalCount).toBe(1420);
+  });
+
+  it('omits nextPageToken and skips approximate count when JQL response marks isLast: true', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      makeJsonResponse({
+        issues: [makeRawIssue('ENG-1')],
+        nextPageToken: 'stale-token',
+        isLast: true,
+      }),
+    );
+
+    const queue = makeQueue({
+      id: 'jql-last',
+      kind: 'jql',
+      jql: 'project = ENG',
+    });
+
+    const snapshot = await pollSingleQueue(SITE, queue, undefined, fetchMock);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(snapshot.nextPageToken).toBeUndefined();
+    expect(snapshot.totalCount).toBe(1);
   });
 });
 

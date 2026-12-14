@@ -7,8 +7,9 @@ import {
 } from '../api/jql.ts';
 
 describe('JQL_PRESETS', () => {
-  it('provides 4 valid bounded presets', () => {
-    expect(JQL_PRESETS).toHaveLength(4);
+  it('provides 5 valid bounded presets including Waiting for My Approval', () => {
+    expect(JQL_PRESETS).toHaveLength(5);
+    expect(JQL_PRESETS.some((p) => p.id === 'waiting-for-my-approval')).toBe(true);
     for (const preset of JQL_PRESETS) {
       expect(preset.id).toBeTruthy();
       expect(preset.name).toBeTruthy();
@@ -88,6 +89,11 @@ describe('validateJql', () => {
     expect(result.error).toBeUndefined();
     expect(result.warning).toMatch(/unbounded/i);
     expect(result.warning).toMatch(/updated >= -30d/);
+  });
+
+  it('recognizes approval queries as bounded without warning', () => {
+    expect(hasBoundingClause('approval = myPending() ORDER BY updated DESC')).toBe(true);
+    expect(validateJql('approval = myPending() ORDER BY updated DESC')).toEqual({ valid: true });
   });
 });
 

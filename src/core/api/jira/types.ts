@@ -6,7 +6,7 @@ import type {
   SpaceConfig,
 } from '../../storage/schema.ts';
 import type { IssueCustomFieldValue } from '../customFields.ts';
-import type { SlaMetric } from '../jsm.ts';
+import type { IssueApprovalEntry, SlaMetric } from '../jsm.ts';
 
 export const SEARCH_FIELDS = [
   'summary',
@@ -30,6 +30,7 @@ export const ISSUE_DETAIL_FIELDS = [
   'comment',
   'created',
   'updated',
+  'duedate',
   'project',
   'labels',
   'parent',
@@ -137,11 +138,17 @@ export interface IssueComment {
   isInternal: boolean;
 }
 
+export interface IssueWatchers {
+  watchCount: number;
+  isWatching: boolean;
+}
+
 export interface IssuePermissions {
   canComment: boolean;
   canAssign: boolean;
   canTransition: boolean;
   canEdit: boolean;
+  canAttach?: boolean;
   canEditOwnComments?: boolean;
   canEditAllComments?: boolean;
   canDeleteOwnComments?: boolean;
@@ -220,6 +227,8 @@ export type JiraSpace = Omit<SpaceConfig, 'enabled'>;
 
 export interface IssueDetail extends Omit<IssueSummary, 'customFields'> {
   description: AdfDoc | string | null;
+  dueDate?: string | null;
+  requestType?: string;
   reporter?: {
     accountId: string;
     displayName: string;
@@ -234,7 +243,10 @@ export interface IssueDetail extends Omit<IssueSummary, 'customFields'> {
   linkedIssues?: IssueLinkEntry[];
   attachments?: IssueAttachment[];
   slas?: SlaMetric[];
+  approvals?: IssueApprovalEntry[];
   permissions?: IssuePermissions;
+  watchers?: IssueWatchers;
+  participants?: MentionUser[];
   customFields?: IssueCustomFieldValue[];
   timeTracking?: IssueTimeTracking;
 }
@@ -372,6 +384,7 @@ export interface RawAttachment {
 export interface RawJiraIssueDetail extends RawJiraIssue {
   fields: RawJiraIssue['fields'] & {
     description?: unknown;
+    duedate?: string | null;
     reporter?: RawJiraUser | null;
     labels?: unknown;
     comment?: {

@@ -5,6 +5,7 @@ import {
   assertValidIssueKey,
   assertValidPathSegment,
   atlassianFetch,
+  atlassianUploadFile,
 } from '../client.ts';
 import {
   formatJiraWorklogStarted,
@@ -15,12 +16,15 @@ import {
   normalizeStatusCategory,
   normalizeTransitionRequiredFields,
   normalizeTransitionScreenFields,
+  sanitizeHttpUrl,
 } from './normalize.ts';
 import type {
+  IssueAttachment,
   IssueComment,
   IssueTransition,
   IssueWorklogEntry,
   MentionUser,
+  RawAttachment,
   RawJiraComment,
   RawJiraUser,
   RawJiraWorklog,
@@ -275,7 +279,7 @@ export async function searchAssignableUsers(
 export async function updateIssueFields(
   site: SiteConfig,
   issueKey: string,
-  fields: { priority?: { id: string }; labels?: string[] },
+  fields: { priority?: { id: string }; labels?: string[]; duedate?: string | null },
   credentials?: ApiTokenCredentials,
   fetchImpl?: typeof fetch,
 ): Promise<void> {
@@ -292,6 +296,19 @@ export async function updateIssueFields(
       .map((l) => l.trim().replace(/\s+/g, '-'))
       .filter((l) => l.length > 0)
       .slice(0, 50);
+  }
+  if (fields.duedate !== undefined) {
+    if (fields.duedate === null) {
+      payload.duedate = null;
+    } else if (typeof fields.duedate !== 'string') {
+      throw new ApiError('VALIDATION_ERROR', 'Due date must be formatted as YYYY-MM-DD.');
+    } else if (fields.duedate.trim() === '') {
+      payload.duedate = null;
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(fields.duedate.trim())) {
+      payload.duedate = fields.duedate.trim();
+    } else {
+      throw new ApiError('VALIDATION_ERROR', 'Due date must be formatted as YYYY-MM-DD.');
+    }
   }
   if (Object.keys(payload).length === 0) {
     return;
@@ -474,4 +491,105 @@ export async function deleteIssueWorklog(
     method: 'DELETE',
     fetchImpl,
   });
+}
+
+export async function watchIssue(
+  site: SiteConfig,
+  issueKey: string,
+  credentials?: ApiTokenCredentials,
+  fetchImpl?: typeof fetch,
+): Promise<void> {
+  const validKey = assertValidIssueKey(issueKey);
+  await atlassianFetch<void>({
+    site,
+    credentials,
+    path: `/rest/api/3/issue/${encodeURIComponent(validKey)}/watchers`,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    fetchImpl,
+  });
+}
+
+export async function unwatchIssue(
+  site: SiteConfig,
+  issueKey: string,
+  accountId: string,
+  credentials?: ApiTokenCredentials,
+  fetchImpl?: typeof fetch,
+): Promise<void> {
+  const validKey = assertValidIssueKey(issueKey);
+  const trimmedAccountId = typeof accountId === 'string' ? accountId.trim() : '';
+  if (!trimmedAccountId) {
+    throw new ApiError('VALIDATION_ERROR', 'Invalid Jira accountId.');
+  }
+  await atlassianFetch<void>({
+    site,
+    credentials,
+    path: `/rest/api/3/issue/${encodeURIComponent(validKey)}/watchers?accountId=${encodeURIComponent(trimmedAccountId)}`,
+    method: 'DELETE',
+    fetchImpl,
+  });
+}
+
+export async function uploadIssueAttachment(
+  site: SiteConfig,
+  issueKey: string,
+  file: { filename: string; mimeType: string; bytes: Uint8Array },
+  credentials?: ApiTokenCredentials,
+  fetchImpl?: typeof fetch,
+): Promise<IssueAttachment[]> {
+  const validKey = assertValidIssueKey(issueKey);
+  const rawFilename = typeof file.filename === 'string' ? file.filename.trim() : '';
+  if (!rawFilename) {
+    throw new ApiError('VALIDATION_ERROR', 'Attachment filename is required.');
+  }
+  const filename =
+    rawFilename
+      .replace(/^.*[/\\]/, '')
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\x00-\x1f\x7f]/g, '')
+      .trim()
+      .slice(0, 255) || 'attachment';
+  if (!(file.bytes instanceof Uint8Array) || file.bytes.byteLength === 0) {
+    throw new ApiError('VALIDATION_ERROR', 'Attachment file cannot be empty.');
+  }
+
+  const form = new FormData();
+  const blobBytes = new Uint8Array(file.bytes);
+  form.append(
+    'file',
+    new Blob([blobBytes], { type: file.mimeType || 'application/octet-stream' }),
+    filename,
+  );
+
+  const raw = await atlassianUploadFile<RawAttachment[]>({
+    site,
+    credentials,
+    path: `/rest/api/3/issue/${encodeURIComponent(validKey)}/attachments`,
+    formData: form,
+    fetchImpl,
+  });
+
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  return raw
+    .filter(
+      (a): a is RawAttachment =>
+        Boolean(a && typeof a.filename === 'string' && a.filename.trim()),
+    )
+    .map((a) => {
+      const contentUrl = sanitizeHttpUrl(a.content);
+      const thumbnailUrl = sanitizeHttpUrl(a.thumbnail);
+      return {
+        id: String(a.id ?? a.filename),
+        filename: a.filename!.trim(),
+        size: typeof a.size === 'number' && a.size >= 0 ? a.size : 0,
+        ...(typeof a.mimeType === 'string' ? { mimeType: a.mimeType } : {}),
+        ...(contentUrl ? { contentUrl } : {}),
+        ...(thumbnailUrl ? { thumbnailUrl } : {}),
+        ...(typeof a.created === 'string' ? { created: a.created } : {}),
+      };
+    });
 }

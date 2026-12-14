@@ -95,11 +95,11 @@ export function Timestamp({
         style={style}
         title={fullText}
       >
-        {prefix}
+        {prefix && <span className="whitespace-pre shrink-0">{prefix}</span>}
         <time dateTime={parsed.iso} className="truncate">
           {displayText}
         </time>
-        {suffix}
+        {suffix && <span className="whitespace-pre shrink-0">{suffix}</span>}
       </span>
     );
   }
@@ -114,11 +114,11 @@ export function Timestamp({
       className={`border-0 bg-transparent p-0 m-0 inline-flex items-center text-left cursor-pointer tabular-nums rounded-[2px] hover:underline decoration-dotted underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--ds-border-focused,#388bff)] ${className}`.trim()}
       style={style}
     >
-      {prefix}
+      {prefix && <span className="whitespace-pre shrink-0">{prefix}</span>}
       <time dateTime={parsed.iso} className="truncate">
         {displayText}
       </time>
-      {suffix}
+      {suffix && <span className="whitespace-pre shrink-0">{suffix}</span>}
     </button>
   );
 }

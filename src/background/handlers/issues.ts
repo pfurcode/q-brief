@@ -4,6 +4,7 @@ import {
   getIssueDetail,
   getIssueEditMetaFields,
   getIssuePermissions,
+  getIssueWatchers,
   getIssueWorklogs,
   getPriorities,
   getTransitions,
@@ -12,7 +13,13 @@ import {
   searchMentionUsers,
   type IssueDetail,
 } from '../../core/api/jira.ts';
-import { getIssueApprovals, getRequestSla } from '../../core/api/jsm.ts';
+import {
+  fetchJsmQueueIssues,
+  getIssueApprovals,
+  getJsmRequestType,
+  getRequestParticipants,
+  getRequestSla,
+} from '../../core/api/jsm.ts';
 import type { RuntimeMessage, RuntimeResponse } from '../../core/messaging/protocol.ts';
 import { mergeProjectAvatars } from '../../core/storage/projectAvatars.ts';
 import {
@@ -63,12 +70,24 @@ export async function handleIssuesReadMessage(
         const credentials =
           site.authMode === 'api_token' ? await getSiteCredentials(site.id) : undefined;
         const includeSla = message.includeSla !== false;
+        const cachedForKey = findCachedIssue(local.snapshots, message.issueKey);
+        const shouldEagerFetchApprovals = Boolean(
+          (includeSla || cachedForKey?.isJsmRequest) && local.currentUser?.jsmAvailable !== false,
+        );
 
         let resolvedAssets: Record<string, string> = {};
         let resolvedWorkspaceId: string | null = null;
         let assetsForbidden = false;
 
-        const [rawDetail, slaResult, permissions] = await Promise.all([
+        const [
+          rawDetail,
+          slaResult,
+          permissions,
+          eagerApprovals,
+          watchers,
+          eagerParticipants,
+          eagerRequestType,
+        ] = await Promise.all([
           getIssueDetail(site, message.issueKey, credentials, undefined, {
             customFields: sync.customFields,
             assetLabels: local.assetLabels,
@@ -83,13 +102,23 @@ export async function handleIssuesReadMessage(
               }
             },
           }),
-          includeSla
+          includeSla && shouldEagerFetchApprovals
             ? getRequestSla(site, message.issueKey, credentials).catch(() => ({
                 isJsmRequest: false,
                 slas: [],
               }))
             : Promise.resolve({ isJsmRequest: false, slas: [] }),
           getIssuePermissions(site, message.issueKey, credentials).catch(() => undefined),
+          shouldEagerFetchApprovals
+            ? getIssueApprovals(site, message.issueKey, credentials).catch(() => undefined)
+            : Promise.resolve(undefined),
+          getIssueWatchers(site, message.issueKey, credentials).catch(() => undefined),
+          shouldEagerFetchApprovals
+            ? getRequestParticipants(site, message.issueKey, credentials).catch(() => undefined)
+            : Promise.resolve(undefined),
+          shouldEagerFetchApprovals
+            ? getJsmRequestType(site, message.issueKey, credentials).catch(() => undefined)
+            : Promise.resolve(undefined),
         ]);
 
         const hasResolvedAssets = Object.keys(resolvedAssets).length > 0;
@@ -120,7 +149,6 @@ export async function handleIssuesReadMessage(
           });
         }
 
-        const cachedForKey = findCachedIssue(local.snapshots, message.issueKey);
         const needsIssueTypePatch = Boolean(
           rawDetail.issueType?.iconUrl &&
             cachedForKey &&
@@ -142,16 +170,46 @@ export async function handleIssuesReadMessage(
           }));
         }
 
+        const isJsmRequest = Boolean(
+          rawDetail.isJsmRequest ||
+            slaResult.isJsmRequest ||
+            slaResult.slas.length > 0 ||
+            rawDetail.comments.some((c) => c.isInternal) ||
+            (eagerApprovals && eagerApprovals.length > 0),
+        );
+
+        const approvals =
+          eagerApprovals !== undefined
+            ? eagerApprovals
+            : isJsmRequest
+              ? await getIssueApprovals(site, message.issueKey, credentials).catch(() => undefined)
+              : undefined;
+
+        const participants = isJsmRequest
+          ? eagerParticipants !== undefined
+            ? eagerParticipants
+            : await getRequestParticipants(site, message.issueKey, credentials).catch(
+                () => undefined,
+              )
+          : undefined;
+
+        const requestType = isJsmRequest
+          ? eagerRequestType !== undefined
+            ? eagerRequestType
+            : !shouldEagerFetchApprovals
+              ? await getJsmRequestType(site, message.issueKey, credentials).catch(() => undefined)
+              : undefined
+          : undefined;
+
         const detail: IssueDetail = {
           ...rawDetail,
           slas: slaResult.slas,
+          ...(approvals !== undefined ? { approvals } : {}),
           ...(permissions ? { permissions } : {}),
-          isJsmRequest: Boolean(
-            rawDetail.isJsmRequest ||
-              slaResult.isJsmRequest ||
-              slaResult.slas.length > 0 ||
-              rawDetail.comments.some((c) => c.isInternal),
-          ),
+          ...(watchers !== undefined ? { watchers } : {}),
+          ...(participants !== undefined ? { participants } : {}),
+          ...(requestType ? { requestType } : {}),
+          isJsmRequest,
         };
 
         return { ok: true, data: detail };
@@ -271,11 +329,9 @@ export async function handleIssuesReadMessage(
         const local = await getLocalState();
         const queue = sync.queues.find((q) => q.id === message.queueId);
         const snapshot = local.snapshots[message.queueId];
-        const MAX_CACHED_ISSUES_PER_QUEUE = 250;
+        const MAX_CACHED_ISSUES_PER_QUEUE = 2000;
         if (
           !queue ||
-          queue.kind !== 'jql' ||
-          !queue.jql ||
           !snapshot?.nextPageToken ||
           snapshot.issues.length >= MAX_CACHED_ISSUES_PER_QUEUE
         ) {
@@ -283,30 +339,81 @@ export async function handleIssuesReadMessage(
         }
         let resolvedAssets: Record<string, string> = {};
         let resolvedWorkspaceId: string | null = null;
-        const page = await searchJql(ctx.site, queue.jql, {
-          maxResults: 50,
-          nextPageToken: snapshot.nextPageToken,
-          credentials: ctx.credentials,
-          customFields: sync.customFields,
-          assetLabels: local.assetLabels,
-          cachedWorkspaceId: local.assetsWorkspaceId,
-          onResolvedAssets: (resolved, workspaceId) => {
-            resolvedAssets = { ...resolvedAssets, ...resolved };
-            if (workspaceId) {
-              resolvedWorkspaceId = workspaceId;
-            }
-          },
-        });
-        const existingKeys = new Set(snapshot.issues.map((i) => i.key));
-        const remainingCapacity = Math.max(0, MAX_CACHED_ISSUES_PER_QUEUE - snapshot.issues.length);
-        const fresh = page.issues
-          .filter((i) => !existingKeys.has(i.key))
-          .slice(0, remainingCapacity);
-        const reachedCap = snapshot.issues.length + fresh.length >= MAX_CACHED_ISSUES_PER_QUEUE;
-        const nextToken = reachedCap || page.isLast ? undefined : page.nextPageToken;
+        let fetchedIssues: typeof snapshot.issues = [];
+        let candidateNextToken: string | undefined;
+        let updatedTotalCount = snapshot.totalCount;
+
+        if (queue.kind === 'jsm_queue') {
+          if (!queue.serviceDeskId || !queue.jsmQueueId) {
+            return { ok: true, data: { added: 0, hasMore: false } };
+          }
+          const parsedStart = Number.parseInt(snapshot.nextPageToken, 10);
+          const start =
+            Number.isFinite(parsedStart) && parsedStart >= 0
+              ? parsedStart
+              : snapshot.issues.length;
+          const page = await fetchJsmQueueIssues(ctx.site, queue.serviceDeskId, queue.jsmQueueId, {
+            start,
+            limit: 50,
+            credentials: ctx.credentials,
+            customFields: sync.customFields,
+            assetLabels: local.assetLabels,
+            cachedWorkspaceId: local.assetsWorkspaceId,
+            onResolvedAssets: (resolved, workspaceId) => {
+              resolvedAssets = { ...resolvedAssets, ...resolved };
+              if (workspaceId) {
+                resolvedWorkspaceId = workspaceId;
+              }
+            },
+          });
+          fetchedIssues = page.issues;
+          updatedTotalCount = Math.max(snapshot.totalCount, page.totalCount);
+          candidateNextToken =
+            !page.isLastPage && page.issues.length > 0
+              ? String(start + page.issues.length)
+              : undefined;
+        } else if (queue.kind === 'jql' && queue.jql) {
+          const page = await searchJql(ctx.site, queue.jql, {
+            maxResults: 50,
+            nextPageToken: snapshot.nextPageToken,
+            credentials: ctx.credentials,
+            customFields: sync.customFields,
+            assetLabels: local.assetLabels,
+            cachedWorkspaceId: local.assetsWorkspaceId,
+            onResolvedAssets: (resolved, workspaceId) => {
+              resolvedAssets = { ...resolvedAssets, ...resolved };
+              if (workspaceId) {
+                resolvedWorkspaceId = workspaceId;
+              }
+            },
+          });
+          fetchedIssues = page.issues;
+          candidateNextToken = page.isLast ? undefined : page.nextPageToken;
+        } else {
+          return { ok: true, data: { added: 0, hasMore: false } };
+        }
+
+        let addedCount = 0;
+        let finalHasMore = false;
         await updateLocalState((prev) => {
           const cur = prev.snapshots[message.queueId];
-          if (!cur) return prev;
+          if (
+            !cur ||
+            cur.fetchedAt !== snapshot.fetchedAt ||
+            cur.nextPageToken !== snapshot.nextPageToken
+          ) {
+            return prev;
+          }
+          const existingKeys = new Set(cur.issues.map((i) => i.key));
+          const remainingCapacity = Math.max(0, MAX_CACHED_ISSUES_PER_QUEUE - cur.issues.length);
+          const fresh = fetchedIssues
+            .filter((i) => !existingKeys.has(i.key))
+            .slice(0, remainingCapacity);
+          const reachedCap = cur.issues.length + fresh.length >= MAX_CACHED_ISSUES_PER_QUEUE;
+          const nextToken = reachedCap ? undefined : candidateNextToken;
+          addedCount = fresh.length;
+          finalHasMore = Boolean(nextToken);
+          const mergedIssues = [...cur.issues, ...fresh];
           return {
             ...prev,
             ...(Object.keys(resolvedAssets).length > 0
@@ -319,7 +426,8 @@ export async function handleIssuesReadMessage(
               ...prev.snapshots,
               [message.queueId]: {
                 ...cur,
-                issues: [...cur.issues, ...fresh],
+                totalCount: Math.max(updatedTotalCount, mergedIssues.length),
+                issues: mergedIssues,
                 nextPageToken: nextToken,
               },
             },
@@ -328,8 +436,8 @@ export async function handleIssuesReadMessage(
         return {
           ok: true,
           data: {
-            added: fresh.length,
-            hasMore: Boolean(nextToken),
+            added: addedCount,
+            hasMore: finalHasMore,
           },
         };
       } catch (error) {

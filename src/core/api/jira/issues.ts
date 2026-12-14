@@ -27,6 +27,7 @@ import {
   type IssueHistoryItem,
   type IssueLinkEntry,
   type IssuePermissions,
+  type IssueWatchers,
   type IssueWorklogEntry,
   type JiraFilter,
   type JiraPriority,
@@ -73,6 +74,10 @@ interface RawProjectSearchResponse {
 }
 
 interface RawChangelogResponse {
+  startAt?: number;
+  maxResults?: number;
+  total?: number;
+  isLast?: boolean;
   values?: Array<{
     id?: string | number;
     author?: RawJiraUser;
@@ -86,11 +91,23 @@ interface RawChangelogResponse {
 }
 
 interface RawWorklogResponse {
+  startAt?: number;
+  maxResults?: number;
+  total?: number;
   worklogs?: RawJiraWorklog[];
+}
+
+interface RawCommentPageResponse {
+  startAt?: number;
+  maxResults?: number;
+  total?: number;
+  comments?: RawJiraIssueDetail['fields']['comment'] extends { comments?: infer C } ? C : never;
 }
 
 const SPACE_DISCOVERY_PAGE_SIZE = 100;
 const SPACE_DISCOVERY_MAX_PAGES = 5;
+const DETAIL_PAGINATION_PAGE_SIZE = 100;
+const DETAIL_PAGINATION_MAX_PAGES = 10;
 
 export async function getMyself(
   site: SiteConfig,
@@ -129,7 +146,7 @@ export async function searchJql(
   }
 
   const body: Record<string, unknown> = {
-    jql,
+    jql: jql.trim(),
     maxResults: options?.maxResults ?? 50,
     fields,
   };
@@ -198,7 +215,7 @@ export async function getApproximateCount(
     credentials,
     path: '/rest/api/3/search/approximate-count',
     method: 'POST',
-    body: { jql },
+    body: { jql: jql.trim() },
     fetchImpl,
   });
 
@@ -284,10 +301,50 @@ export async function getIssueDetail(
   const comments: IssueComment[] = (fields.comment?.comments ?? []).map((comment) =>
     normalizeJiraComment(comment),
   );
+  const rawCommentTotal =
+    typeof fields.comment?.total === 'number' ? fields.comment.total : undefined;
+  let effectiveTotal = rawCommentTotal;
+
+  if (effectiveTotal !== undefined && effectiveTotal > comments.length) {
+    try {
+      const seenCommentIds = new Set(comments.map((c) => c.id));
+      let startAt = comments.length;
+      for (let page = 0; page < DETAIL_PAGINATION_MAX_PAGES; page += 1) {
+        if (startAt >= effectiveTotal) break;
+        const pageRes = await atlassianFetch<RawCommentPageResponse>({
+          site,
+          credentials,
+          path: `/rest/api/3/issue/${encodeURIComponent(validKey)}/comment?startAt=${startAt}&maxResults=${DETAIL_PAGINATION_PAGE_SIZE}`,
+          method: 'GET',
+          fetchImpl,
+        });
+        const pageComments = Array.isArray(pageRes?.comments) ? pageRes.comments : [];
+        if (pageComments.length === 0) break;
+        for (const rawComment of pageComments) {
+          const normalized = normalizeJiraComment(rawComment);
+          if (!seenCommentIds.has(normalized.id)) {
+            seenCommentIds.add(normalized.id);
+            comments.push(normalized);
+          }
+        }
+        startAt += pageComments.length;
+        if (typeof pageRes?.total === 'number') {
+          effectiveTotal = pageRes.total;
+        }
+        if (startAt >= effectiveTotal) break;
+      }
+    } catch {
+      // Non-fatal: keep embedded comments if pagination request fails
+    }
+  }
+
   const commentTotal =
-    typeof fields.comment?.total === 'number' && fields.comment.total >= comments.length
-      ? fields.comment.total
+    effectiveTotal !== undefined && effectiveTotal >= comments.length
+      ? effectiveTotal
       : undefined;
+
+  const dueDate =
+    typeof fields.duedate === 'string' && fields.duedate.trim() ? fields.duedate.trim() : null;
 
   let parent = normalizeLinkedIssueRef(fields.parent);
 
@@ -455,6 +512,7 @@ export async function getIssueDetail(
   return {
     ...baseWithoutCustomFields,
     description,
+    ...(dueDate ? { dueDate } : {}),
     reporter,
     labels,
     comments,
@@ -515,7 +573,7 @@ export async function getIssuePermissions(
   const raw = await atlassianFetch<RawMyPermissionsResponse>({
     site,
     credentials,
-    path: `/rest/api/3/mypermissions?issueKey=${encodeURIComponent(validKey)}&permissions=ADD_COMMENTS,ASSIGN_ISSUES,TRANSITION_ISSUES,EDIT_ISSUES,EDIT_OWN_COMMENTS,EDIT_ALL_COMMENTS,DELETE_OWN_COMMENTS,DELETE_ALL_COMMENTS,WORK_ON_ISSUES,EDIT_OWN_WORKLOGS,EDIT_ALL_WORKLOGS,DELETE_OWN_WORKLOGS,DELETE_ALL_WORKLOGS`,
+    path: `/rest/api/3/mypermissions?issueKey=${encodeURIComponent(validKey)}&permissions=ADD_COMMENTS,ASSIGN_ISSUES,TRANSITION_ISSUES,EDIT_ISSUES,EDIT_OWN_COMMENTS,EDIT_ALL_COMMENTS,DELETE_OWN_COMMENTS,DELETE_ALL_COMMENTS,WORK_ON_ISSUES,EDIT_OWN_WORKLOGS,EDIT_ALL_WORKLOGS,DELETE_OWN_WORKLOGS,DELETE_ALL_WORKLOGS,CREATE_ATTACHMENTS`,
     method: 'GET',
     fetchImpl,
   });
@@ -526,6 +584,7 @@ export async function getIssuePermissions(
     canAssign: Boolean(perms.ASSIGN_ISSUES?.havePermission),
     canTransition: Boolean(perms.TRANSITION_ISSUES?.havePermission),
     canEdit: Boolean(perms.EDIT_ISSUES?.havePermission),
+    canAttach: Boolean(perms.CREATE_ATTACHMENTS?.havePermission),
     canEditOwnComments: Boolean(perms.EDIT_OWN_COMMENTS?.havePermission),
     canEditAllComments: Boolean(perms.EDIT_ALL_COMMENTS?.havePermission),
     canDeleteOwnComments: Boolean(perms.DELETE_OWN_COMMENTS?.havePermission),
@@ -535,6 +594,32 @@ export async function getIssuePermissions(
     canEditAllWorklogs: Boolean(perms.EDIT_ALL_WORKLOGS?.havePermission),
     canDeleteOwnWorklogs: Boolean(perms.DELETE_OWN_WORKLOGS?.havePermission),
     canDeleteAllWorklogs: Boolean(perms.DELETE_ALL_WORKLOGS?.havePermission),
+  };
+}
+
+interface RawWatchersResponse {
+  watchCount?: number;
+  isWatching?: boolean;
+}
+
+export async function getIssueWatchers(
+  site: SiteConfig,
+  issueKey: string,
+  credentials?: ApiTokenCredentials,
+  fetchImpl?: typeof fetch,
+): Promise<IssueWatchers> {
+  const validKey = assertValidIssueKey(issueKey);
+  const raw = await atlassianFetch<RawWatchersResponse>({
+    site,
+    credentials,
+    path: `/rest/api/3/issue/${encodeURIComponent(validKey)}/watchers`,
+    method: 'GET',
+    fetchImpl,
+  });
+
+  return {
+    watchCount: typeof raw?.watchCount === 'number' && raw.watchCount >= 0 ? raw.watchCount : 0,
+    isWatching: Boolean(raw?.isWatching),
   };
 }
 
@@ -638,43 +723,66 @@ export async function getIssueChangelog(
   fetchImpl?: typeof fetch,
 ): Promise<IssueHistoryEntry[]> {
   const validKey = assertValidIssueKey(issueKey);
-  const raw = await atlassianFetch<RawChangelogResponse>({
-    site,
-    credentials,
-    path: `/rest/api/3/issue/${encodeURIComponent(validKey)}/changelog?maxResults=50`,
-    method: 'GET',
-    fetchImpl,
-  });
-
-  const values = Array.isArray(raw?.values) ? raw.values : [];
+  const seenIds = new Set<string>();
   const entries: IssueHistoryEntry[] = [];
-  for (const entry of values) {
-    const items: IssueHistoryItem[] = Array.isArray(entry.items)
-      ? entry.items
-          .filter((it) => typeof it?.field === 'string' && it.field.trim().length > 0)
-          .map((it) => ({
-            field: it.field!.trim(),
-            ...(typeof it.fromString === 'string' && it.fromString.trim()
-              ? { fromString: it.fromString.trim() }
-              : {}),
-            ...(typeof it.toString === 'string' && it.toString.trim()
-              ? { toString: it.toString.trim() }
-              : {}),
-          }))
-      : [];
-    if (items.length === 0) continue;
-    const avatarUrl = sanitizeHttpUrl(pickAvatarUrl(entry.author?.avatarUrls));
-    entries.push({
-      id: String(entry.id ?? `${entry.created ?? ''}-${entries.length}`),
-      author: {
-        ...(entry.author?.accountId ? { accountId: entry.author.accountId } : {}),
-        displayName: entry.author?.displayName ?? 'Unknown',
-        ...(avatarUrl ? { avatarUrl } : {}),
-      },
-      created: typeof entry.created === 'string' ? entry.created : '',
-      items,
+  let startAt = 0;
+
+  for (let page = 0; page < DETAIL_PAGINATION_MAX_PAGES; page += 1) {
+    const raw = await atlassianFetch<RawChangelogResponse>({
+      site,
+      credentials,
+      path: `/rest/api/3/issue/${encodeURIComponent(validKey)}/changelog?startAt=${startAt}&maxResults=${DETAIL_PAGINATION_PAGE_SIZE}`,
+      method: 'GET',
+      fetchImpl,
     });
+
+    const values = Array.isArray(raw?.values) ? raw.values : [];
+    if (values.length === 0) {
+      break;
+    }
+
+    for (const entry of values) {
+      const items: IssueHistoryItem[] = Array.isArray(entry.items)
+        ? entry.items
+            .filter((it) => typeof it?.field === 'string' && it.field.trim().length > 0)
+            .map((it) => ({
+              field: it.field!.trim(),
+              ...(typeof it.fromString === 'string' && it.fromString.trim()
+                ? { fromString: it.fromString.trim() }
+                : {}),
+              ...(typeof it.toString === 'string' && it.toString.trim()
+                ? { toString: it.toString.trim() }
+                : {}),
+            }))
+        : [];
+      if (items.length === 0) continue;
+      const id = String(entry.id ?? `${entry.created ?? ''}-${entries.length}`);
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      const avatarUrl = sanitizeHttpUrl(pickAvatarUrl(entry.author?.avatarUrls));
+      entries.push({
+        id,
+        author: {
+          ...(entry.author?.accountId ? { accountId: entry.author.accountId } : {}),
+          displayName: entry.author?.displayName ?? 'Unknown',
+          ...(avatarUrl ? { avatarUrl } : {}),
+        },
+        created: typeof entry.created === 'string' ? entry.created : '',
+        items,
+      });
+    }
+
+    if (raw?.isLast === true) {
+      break;
+    }
+    const nextStartAt =
+      typeof raw?.startAt === 'number' ? raw.startAt + values.length : startAt + values.length;
+    if (typeof raw?.total !== 'number' || nextStartAt >= raw.total) {
+      break;
+    }
+    startAt = nextStartAt;
   }
+
   return entries;
 }
 
@@ -685,14 +793,38 @@ export async function getIssueWorklogs(
   fetchImpl?: typeof fetch,
 ): Promise<IssueWorklogEntry[]> {
   const validKey = assertValidIssueKey(issueKey);
-  const raw = await atlassianFetch<RawWorklogResponse>({
-    site,
-    credentials,
-    path: `/rest/api/3/issue/${encodeURIComponent(validKey)}/worklog?maxResults=50`,
-    method: 'GET',
-    fetchImpl,
-  });
+  const seenIds = new Set<string>();
+  const entries: IssueWorklogEntry[] = [];
+  let startAt = 0;
 
-  const worklogs = Array.isArray(raw?.worklogs) ? raw.worklogs : [];
-  return worklogs.map((wl, idx) => normalizeJiraWorklog(wl, `wl-${idx}`));
+  for (let page = 0; page < DETAIL_PAGINATION_MAX_PAGES; page += 1) {
+    const raw = await atlassianFetch<RawWorklogResponse>({
+      site,
+      credentials,
+      path: `/rest/api/3/issue/${encodeURIComponent(validKey)}/worklog?startAt=${startAt}&maxResults=${DETAIL_PAGINATION_PAGE_SIZE}`,
+      method: 'GET',
+      fetchImpl,
+    });
+
+    const worklogs = Array.isArray(raw?.worklogs) ? raw.worklogs : [];
+    if (worklogs.length === 0) {
+      break;
+    }
+
+    for (let idx = 0; idx < worklogs.length; idx += 1) {
+      const normalized = normalizeJiraWorklog(worklogs[idx], `wl-${startAt + idx}`);
+      if (seenIds.has(normalized.id)) continue;
+      seenIds.add(normalized.id);
+      entries.push(normalized);
+    }
+
+    const nextStartAt =
+      typeof raw?.startAt === 'number' ? raw.startAt + worklogs.length : startAt + worklogs.length;
+    if (typeof raw?.total !== 'number' || nextStartAt >= raw.total) {
+      break;
+    }
+    startAt = nextStartAt;
+  }
+
+  return entries;
 }

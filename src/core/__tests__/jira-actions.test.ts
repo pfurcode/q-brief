@@ -5,10 +5,14 @@ import {
   assignIssue,
   getIssueEditMetaFields,
   getIssuePermissions,
+  getIssueWatchers,
   getTransitions,
   matchMissingTransitionFields,
   searchMentionUsers,
   transitionIssue,
+  unwatchIssue,
+  uploadIssueAttachment,
+  watchIssue,
 } from '../api/jira.ts';
 import { addJsmComment } from '../api/jsm.ts';
 import type { SiteConfig } from '../storage/schema.ts';
@@ -507,7 +511,7 @@ describe('Jira and JSM write actions', () => {
     });
   });
 
-  it('getIssuePermissions fetches and normalizes ADD_COMMENTS, ASSIGN_ISSUES, TRANSITION_ISSUES, EDIT_ISSUES', async () => {
+  it('getIssuePermissions fetches and normalizes ADD_COMMENTS, ASSIGN_ISSUES, TRANSITION_ISSUES, EDIT_ISSUES, CREATE_ATTACHMENTS', async () => {
     const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
       jsonResponse({
         permissions: {
@@ -515,6 +519,7 @@ describe('Jira and JSM write actions', () => {
           ASSIGN_ISSUES: { havePermission: false },
           TRANSITION_ISSUES: { havePermission: true },
           EDIT_ISSUES: { havePermission: true },
+          CREATE_ATTACHMENTS: { havePermission: true },
           EDIT_OWN_COMMENTS: { havePermission: true },
           EDIT_ALL_COMMENTS: { havePermission: false },
           DELETE_OWN_COMMENTS: { havePermission: true },
@@ -525,13 +530,14 @@ describe('Jira and JSM write actions', () => {
 
     const perms = await getIssuePermissions(SITE, 'ENG-42', undefined, mockFetch);
     expect(mockFetch.mock.calls[0][0]).toBe(
-      'https://acme.atlassian.net/rest/api/3/mypermissions?issueKey=ENG-42&permissions=ADD_COMMENTS,ASSIGN_ISSUES,TRANSITION_ISSUES,EDIT_ISSUES,EDIT_OWN_COMMENTS,EDIT_ALL_COMMENTS,DELETE_OWN_COMMENTS,DELETE_ALL_COMMENTS,WORK_ON_ISSUES,EDIT_OWN_WORKLOGS,EDIT_ALL_WORKLOGS,DELETE_OWN_WORKLOGS,DELETE_ALL_WORKLOGS',
+      'https://acme.atlassian.net/rest/api/3/mypermissions?issueKey=ENG-42&permissions=ADD_COMMENTS,ASSIGN_ISSUES,TRANSITION_ISSUES,EDIT_ISSUES,EDIT_OWN_COMMENTS,EDIT_ALL_COMMENTS,DELETE_OWN_COMMENTS,DELETE_ALL_COMMENTS,WORK_ON_ISSUES,EDIT_OWN_WORKLOGS,EDIT_ALL_WORKLOGS,DELETE_OWN_WORKLOGS,DELETE_ALL_WORKLOGS,CREATE_ATTACHMENTS',
     );
     expect(perms).toEqual({
       canComment: true,
       canAssign: false,
       canTransition: true,
       canEdit: true,
+      canAttach: true,
       canEditOwnComments: true,
       canEditAllComments: false,
       canDeleteOwnComments: true,
@@ -717,5 +723,150 @@ describe('Jira and JSM write actions', () => {
     expect(unassignUrl).toBe('https://acme.atlassian.net/rest/api/3/issue/ENG-42/assignee');
     expect(unassignInit?.method).toBe('PUT');
     expect(JSON.parse(unassignInit?.body as string)).toEqual({ accountId: null });
+  });
+
+  it('getIssueWatchers fetches and normalizes watchCount and isWatching', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        watchCount: 4,
+        isWatching: true,
+        watchers: [],
+      }),
+    );
+
+    const watchers = await getIssueWatchers(SITE, 'ENG-42', undefined, mockFetch);
+    expect(watchers).toEqual({ watchCount: 4, isWatching: true });
+    expect(mockFetch.mock.calls[0][0]).toBe(
+      'https://acme.atlassian.net/rest/api/3/issue/ENG-42/watchers',
+    );
+    expect(mockFetch.mock.calls[0][1]?.method).toBe('GET');
+  });
+
+  it('watchIssue posts to /watchers with Content-Type: application/json and X-Atlassian-Token header', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(noContentResponse());
+
+    await expect(watchIssue(SITE, 'ENG-42', undefined, mockFetch)).resolves.toBeUndefined();
+
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe('https://acme.atlassian.net/rest/api/3/issue/ENG-42/watchers');
+    expect(init?.method).toBe('POST');
+    expect(init?.body).toBeUndefined();
+    const headers = init?.headers as Record<string, string>;
+    expect(headers['Content-Type']).toBe('application/json');
+    expect(headers['X-Atlassian-Token']).toBe('no-check');
+  });
+
+  it('unwatchIssue deletes /watchers with encoded accountId and rejects empty accountId', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(noContentResponse());
+
+    await expect(
+      unwatchIssue(SITE, 'ENG-42', '557058:abc-123', undefined, mockFetch),
+    ).resolves.toBeUndefined();
+
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe(
+      'https://acme.atlassian.net/rest/api/3/issue/ENG-42/watchers?accountId=557058%3Aabc-123',
+    );
+    expect(init?.method).toBe('DELETE');
+
+    await expect(unwatchIssue(SITE, 'ENG-42', '  ', undefined, mockFetch)).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('uploadIssueAttachment posts multipart FormData without manual Content-Type and normalizes attachments', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse([
+        {
+          id: '9001',
+          filename: 'screenshot.png',
+          size: 1234,
+          mimeType: 'image/png',
+          content: 'https://acme.atlassian.net/rest/api/3/attachment/content/9001',
+          thumbnail: 'https://acme.atlassian.net/rest/api/3/attachment/thumbnail/9001',
+          created: '2026-02-01T12:00:00Z',
+        },
+      ]),
+    );
+
+    const bytes = new Uint8Array([137, 80, 78, 71]);
+    const attachments = await uploadIssueAttachment(
+      SITE,
+      'ENG-42',
+      { filename: 'screenshot.png', mimeType: 'image/png', bytes },
+      undefined,
+      mockFetch,
+    );
+
+    expect(attachments).toEqual([
+      {
+        id: '9001',
+        filename: 'screenshot.png',
+        size: 1234,
+        mimeType: 'image/png',
+        contentUrl: 'https://acme.atlassian.net/rest/api/3/attachment/content/9001',
+        thumbnailUrl: 'https://acme.atlassian.net/rest/api/3/attachment/thumbnail/9001',
+        created: '2026-02-01T12:00:00Z',
+      },
+    ]);
+
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe('https://acme.atlassian.net/rest/api/3/issue/ENG-42/attachments');
+    expect(init?.method).toBe('POST');
+    expect(init?.credentials).toBe('include');
+    const headers = init?.headers as Record<string, string>;
+    expect(headers['X-Atlassian-Token']).toBe('no-check');
+    expect(headers['Accept']).toBe('application/json');
+    expect(headers['Content-Type']).toBeUndefined();
+    expect(init?.body).toBeInstanceOf(FormData);
+    const formData = init?.body as FormData;
+    const uploadedFile = formData.get('file');
+    expect(uploadedFile).toBeInstanceOf(File);
+    expect((uploadedFile as File).name).toBe('screenshot.png');
+  });
+
+  it('uploadIssueAttachment supports api_token auth and rejects empty files or blank filenames', async () => {
+    const tokenSite: SiteConfig = {
+      id: 'tok',
+      baseUrl: 'https://acme.atlassian.net',
+      authMode: 'api_token',
+    };
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse([]));
+
+    await uploadIssueAttachment(
+      tokenSite,
+      'ENG-42',
+      { filename: 'notes.txt', mimeType: 'text/plain', bytes: new Uint8Array([65, 66]) },
+      { email: 'dev@acme.com', token: 'secret-token' },
+      mockFetch,
+    );
+
+    const [, init] = mockFetch.mock.calls[0];
+    expect(init?.credentials).toBe('omit');
+    const headers = init?.headers as Record<string, string>;
+    expect(headers['Authorization']).toMatch(/^Basic /);
+    expect(headers['X-Atlassian-Token']).toBe('no-check');
+    expect(headers['Content-Type']).toBeUndefined();
+
+    await expect(
+      uploadIssueAttachment(
+        SITE,
+        'ENG-42',
+        { filename: '   ', mimeType: 'text/plain', bytes: new Uint8Array([1]) },
+        undefined,
+        mockFetch,
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+
+    await expect(
+      uploadIssueAttachment(
+        SITE,
+        'ENG-42',
+        { filename: 'empty.txt', mimeType: 'text/plain', bytes: new Uint8Array(0) },
+        undefined,
+        mockFetch,
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
   });
 });

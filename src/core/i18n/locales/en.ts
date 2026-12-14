@@ -95,6 +95,11 @@ export const EN_MESSAGES = {
   'popup.noTicketSelectedHint': 'Select a ticket from the queue or enter a key like PROJ-123.',
   'popup.showQueueRail': 'Show queue rail',
   'popup.hideQueueRail': 'Hide queue rail',
+  'popup.paginationAria': 'Issue list pagination',
+  'popup.paginationRange': '{{start}}–{{end}} of {{total}}',
+  'popup.paginationPage': '{{page}} / {{totalPages}}',
+  'popup.paginationPrev': 'Previous page',
+  'popup.paginationNext': 'Next page',
 
   // Auth Banner
   'auth.sessionExpiredTitle': 'Jira session expired',
@@ -168,6 +173,8 @@ export const EN_MESSAGES = {
   'queueManager.issueCountMany': '{{count}} issues',
   'queueManager.openNamed': 'Open {{name}}',
   'queueManager.disabledSuffix': '{{name}} (disabled)',
+  'queueManager.searchJsmPlaceholder': 'Search desks or queues…',
+  'queueManager.noMatchingJsmQueues': 'No matching JSM queues.',
 
   // Issue Detail
   'detail.description': 'Description',
@@ -201,6 +208,31 @@ export const EN_MESSAGES = {
   'detail.openKeyInJira': 'Open {{key}} in Jira',
   'detail.childProgressTitle': '{{done}} done, {{inProgress}} in progress, {{todo}} to do',
   'detail.childProgressAria': '{{done}} of {{total}} done',
+  'detail.watch': 'Watch',
+  'detail.unwatch': 'Stop watching',
+  'detail.watchingToast': 'Watching issue',
+  'detail.unwatchedToast': 'Stopped watching issue',
+  'detail.participants': 'Participants',
+  'detail.addParticipant': 'Add participant',
+  'detail.removeParticipant': 'Remove participant',
+  'detail.participantPlaceholder': 'Search people to add…',
+  'detail.uploadAttachment': 'Upload',
+  'detail.uploadingAttachment': 'Uploading…',
+  'detail.attachmentUploadedToast': 'Attachment uploaded',
+  'detail.attachmentTooLarge': 'File exceeds 10 MB limit.',
+  'detail.requestType': 'Request type',
+  'detail.issueType': 'Type',
+  'detail.dueDate': 'Due date',
+  'detail.editDueDate': 'Edit due date',
+  'detail.addDate': 'Add date',
+  'detail.dueDateUpdatedToast': 'Due date updated',
+  'detail.dueDateClearedToast': 'Due date cleared',
+  'detail.dueDateError': 'Unable to update due date.',
+  'detail.watchError': 'Unable to update watch status.',
+  'detail.addParticipantError': 'Unable to add participant.',
+  'detail.removeParticipantError': 'Unable to remove participant.',
+  'detail.fileReadError': 'Unable to read {{filename}}.',
+  'detail.uploadAttachmentError': 'Unable to upload attachment.',
 
   // Attachments
   'attachments.title': 'Attachments',
@@ -416,6 +448,11 @@ export const EN_MESSAGES = {
   'display.field.attachments': 'Attachments',
   'display.field.listStatus': 'Status',
   'display.field.listUpdated': 'Updated time',
+  'display.paginationTitle': 'Issue list pagination',
+  'display.paginationHint':
+    'Full queues are loaded in the background. Choose how many issues to display per page in the popup.',
+  'display.pageSizeLabel': 'Issues per page',
+  'display.pageSizeOption': '{{count}} per page',
 
   // Options: Custom Fields
   'customFields.title': 'Custom fields',
@@ -470,6 +507,19 @@ export const EN_MESSAGES = {
   'help.cat.shortcuts': 'Shortcuts & Tips',
   'help.cat.fieldsAssets': 'Custom Fields & Assets',
   'help.cat.troubleshooting': 'Troubleshooting',
+
+  // Approvals (JSM)
+  'approvals.tab': 'Approvals',
+  'approvals.pendingRegion': 'Pending approvals',
+  'approvals.yourApprovalRequired': 'Your approval is required',
+  'approvals.waitingForApproval': 'Waiting for approval',
+  'approvals.empty': 'No approvals on this request.',
+  'approvals.approvedToast': 'Request approved',
+  'approvals.declinedToast': 'Request declined',
+  'approvals.submitError': 'Unable to submit approval.',
+  'approvals.decision.pending': 'Pending',
+  'approvals.decision.approved': 'Approved',
+  'approvals.decision.declined': 'Declined',
 } as const;
 
 export type MessageKey = keyof typeof EN_MESSAGES;

@@ -17,6 +17,7 @@ import type {
   IssueHistoryEntry,
   IssueWorklogEntry,
 } from '../../../core/api/jira.ts';
+import type { AnsweringApprovalState } from './ApprovalBanner.tsx';
 import type { IssueApprovalEntry } from '../../../core/api/jsm.ts';
 import type { CurrentUser } from '../../../core/storage/schema.ts';
 import { useSlidingPill } from '../../hooks/useSlidingPill.ts';
@@ -63,7 +64,7 @@ export interface IssueActivitySectionProps {
   sortedWorklogs: readonly IssueWorklogEntry[];
   sortedApprovals: readonly IssueApprovalEntry[];
   unifiedActivity: readonly UnifiedActivityItem[];
-  answeringApprovalId: string | null;
+  answeringApproval: AnsweringApprovalState | null;
   copiedCommentId: string | null;
   editingCommentId: string | null;
   setEditingCommentId: (id: string | null) => void;
@@ -114,7 +115,7 @@ export function IssueActivitySection({
   sortedWorklogs,
   sortedApprovals,
   unifiedActivity,
-  answeringApprovalId,
+  answeringApproval,
   copiedCommentId,
   editingCommentId,
   setEditingCommentId,
@@ -229,7 +230,7 @@ export function IssueActivitySection({
             },
             { id: 'history' as const, label: 'History' },
             { id: 'worklog' as const, label: t('worklog.title') },
-            ...(isJsmTicket ? [{ id: 'approvals' as const, label: 'Approvals' }] : []),
+            ...(isJsmTicket ? [{ id: 'approvals' as const, label: t('approvals.tab') }] : []),
           ];
           return (
             <div
@@ -619,7 +620,7 @@ export function IssueActivitySection({
         ) : activityTab === 'approvals' ? (
           sortedApprovals.length === 0 ? (
             <p className="text-[12px] italic m-0" style={{ color: 'var(--ds-text-subtlest)' }}>
-              No approvals on this request.
+              {t('approvals.empty')}
             </p>
           ) : (
             <div className="flex flex-col gap-2">
@@ -630,6 +631,8 @@ export function IssueActivitySection({
                     : ap.finalDecision === 'declined'
                       ? 'removed'
                       : 'moved';
+                const isSubmitting = answeringApproval?.id === ap.id;
+                const isBusy = answeringApproval !== null;
                 return (
                   <article
                     key={ap.id}
@@ -654,7 +657,7 @@ export function IssueActivitySection({
                         </span>
                       </div>
                       <AdsLozenge appearance={lozengeAppearance} isBold={false}>
-                        {ap.finalDecision}
+                        {t(`approvals.decision.${ap.finalDecision}`)}
                       </AdsLozenge>
                     </div>
 
@@ -681,7 +684,7 @@ export function IssueActivitySection({
                                       : 'var(--ds-text-danger)',
                                 }}
                               >
-                                ({approver.decision})
+                                ({t(`approvals.decision.${approver.decision}`)})
                               </span>
                             )}
                           </span>
@@ -694,18 +697,20 @@ export function IssueActivitySection({
                         <AdsButton
                           appearance="primary"
                           spacing="compact"
-                          isDisabled={answeringApprovalId === ap.id}
+                          isDisabled={isBusy}
+                          isLoading={isSubmitting && answeringApproval?.decision === 'approve'}
                           onClick={() => onAnswerApproval(ap.id, 'approve')}
                         >
-                          Approve
+                          {t('common.approve')}
                         </AdsButton>
                         <AdsButton
                           appearance="danger"
                           spacing="compact"
-                          isDisabled={answeringApprovalId === ap.id}
+                          isDisabled={isBusy}
+                          isLoading={isSubmitting && answeringApproval?.decision === 'decline'}
                           onClick={() => onAnswerApproval(ap.id, 'decline')}
                         >
-                          Decline
+                          {t('common.decline')}
                         </AdsButton>
                       </div>
                     )}
@@ -859,7 +864,7 @@ export function IssueActivitySection({
                         <span className="text-[12px] font-semibold truncate">{ap.name}</span>
                       </div>
                       <AdsLozenge appearance={lozengeAppearance} isBold={false}>
-                        {ap.finalDecision}
+                        {t(`approvals.decision.${ap.finalDecision}`)}
                       </AdsLozenge>
                     </article>
                   );

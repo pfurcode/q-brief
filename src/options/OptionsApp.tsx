@@ -416,7 +416,7 @@ function OptionsContent({
   const version =
     typeof chrome !== 'undefined' && chrome.runtime?.getManifest
       ? chrome.runtime.getManifest().version
-      : '2.0.0';
+      : '2.1.0';
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--ds-surface-sunken,#f7f8f9)] text-[var(--ds-text,#172b4d)]">

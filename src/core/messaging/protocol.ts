@@ -82,6 +82,7 @@ export type RuntimeMessage =
       issueKey: string;
       priority?: { id: string; name?: string; iconUrl?: string };
       labels?: string[];
+      dueDate?: string | null;
     }
   | { type: 'LOAD_MORE_QUEUE'; queueId: string }
   | { type: 'GET_TRANSITIONS'; issueKey: string }
@@ -111,6 +112,16 @@ export type RuntimeMessage =
       issueKey: string;
       approvalId: string;
       decision: 'approve' | 'decline';
+    }
+  | { type: 'TOGGLE_WATCH'; issueKey: string; watch: boolean }
+  | { type: 'ADD_JSM_PARTICIPANT'; issueKey: string; accountId: string }
+  | { type: 'REMOVE_JSM_PARTICIPANT'; issueKey: string; accountId: string }
+  | {
+      type: 'UPLOAD_ATTACHMENT';
+      issueKey: string;
+      filename: string;
+      mimeType: string;
+      dataBase64: string;
     }
   | { type: 'MARK_ALL_READ'; queueId?: string }
   | { type: 'SYNC_ALARM' }

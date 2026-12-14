@@ -13,7 +13,7 @@ import {
   atlassianFetch,
 } from './client.ts';
 import { extractAssetRefsFromFields, resolveAssetObjectLabels } from './customFields.ts';
-import { normalizeIssue, type IssueComment, type RawJiraIssue } from './jira.ts';
+import { normalizeIssue, type IssueComment, type MentionUser, type RawJiraIssue } from './jira.ts';
 
 export interface JsmServiceDesk {
   id: string;
@@ -155,26 +155,47 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+const JSM_DISCOVERY_PAGE_SIZE = 50;
+const JSM_DISCOVERY_MAX_PAGES = 10;
+const JSM_ENRICH_CHUNK_SIZE = 50;
+
 export async function listServiceDesks(
   site: SiteConfig,
   credentials?: ApiTokenCredentials,
   fetchImpl?: typeof fetch,
 ): Promise<{ available: boolean; serviceDesks: JsmServiceDesk[] }> {
   try {
-    const raw = await atlassianFetch<RawPaginatedResponse<RawServiceDesk>>({
-      site,
-      credentials,
-      path: '/rest/servicedeskapi/servicedesk?start=0&limit=50',
-      method: 'GET',
-      fetchImpl,
-    });
+    const seenIds = new Set<string>();
+    const serviceDesks: JsmServiceDesk[] = [];
+    let start = 0;
 
-    const serviceDesks: JsmServiceDesk[] = (raw.values ?? []).map((sd) => ({
-      id: String(sd.id ?? ''),
-      projectId: String(sd.projectId ?? ''),
-      projectName: sd.projectName ?? '',
-      projectKey: sd.projectKey ?? '',
-    }));
+    for (let page = 0; page < JSM_DISCOVERY_MAX_PAGES; page += 1) {
+      const raw = await atlassianFetch<RawPaginatedResponse<RawServiceDesk>>({
+        site,
+        credentials,
+        path: `/rest/servicedeskapi/servicedesk?start=${start}&limit=${JSM_DISCOVERY_PAGE_SIZE}`,
+        method: 'GET',
+        fetchImpl,
+      });
+
+      const values = Array.isArray(raw.values) ? raw.values : [];
+      for (const sd of values) {
+        const id = String(sd.id ?? '');
+        if (!id || seenIds.has(id)) continue;
+        seenIds.add(id);
+        serviceDesks.push({
+          id,
+          projectId: String(sd.projectId ?? ''),
+          projectName: sd.projectName ?? '',
+          projectKey: sd.projectKey ?? '',
+        });
+      }
+
+      if (raw.isLastPage !== false || values.length === 0) {
+        break;
+      }
+      start += values.length;
+    }
 
     return { available: true, serviceDesks };
   } catch (error) {
@@ -193,22 +214,41 @@ export async function listJsmQueues(
   fetchImpl?: typeof fetch,
 ): Promise<JsmQueueInfo[]> {
   const validDeskId = assertValidPathSegment(serviceDeskId, 'service desk ID');
-  const raw = await atlassianFetch<RawPaginatedResponse<RawJsmQueue>>({
-    site,
-    credentials,
-    path: `/rest/servicedeskapi/servicedesk/${encodeURIComponent(validDeskId)}/queue?includeCount=true&start=0&limit=50`,
-    method: 'GET',
-    fetchImpl,
-  });
+  const seenIds = new Set<string>();
+  const queues: JsmQueueInfo[] = [];
+  let start = 0;
 
-  return (raw.values ?? []).map((q) => ({
-    id: String(q.id ?? ''),
-    name: q.name ?? '',
-    jql: q.jql ?? '',
-    issueCount: typeof q.issueCount === 'number' ? q.issueCount : 0,
-    serviceDeskId,
-    serviceDeskName,
-  }));
+  for (let page = 0; page < JSM_DISCOVERY_MAX_PAGES; page += 1) {
+    const raw = await atlassianFetch<RawPaginatedResponse<RawJsmQueue>>({
+      site,
+      credentials,
+      path: `/rest/servicedeskapi/servicedesk/${encodeURIComponent(validDeskId)}/queue?includeCount=true&start=${start}&limit=${JSM_DISCOVERY_PAGE_SIZE}`,
+      method: 'GET',
+      fetchImpl,
+    });
+
+    const values = Array.isArray(raw.values) ? raw.values : [];
+    for (const q of values) {
+      const id = String(q.id ?? '');
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      queues.push({
+        id,
+        name: q.name ?? '',
+        jql: q.jql ?? '',
+        issueCount: typeof q.issueCount === 'number' ? q.issueCount : 0,
+        serviceDeskId,
+        serviceDeskName,
+      });
+    }
+
+    if (raw.isLastPage !== false || values.length === 0) {
+      break;
+    }
+    start += values.length;
+  }
+
+  return queues;
 }
 
 export async function discoverJsmQueues(
@@ -222,14 +262,21 @@ export async function discoverJsmQueues(
   }
 
   const enriched = await mapWithConcurrency(serviceDesks, 2, async (desk) => {
-    const queues = await listJsmQueues(
-      site,
-      desk.id,
-      desk.projectName || desk.projectKey,
-      credentials,
-      fetchImpl,
-    );
-    return { ...desk, queues };
+    try {
+      const queues = await listJsmQueues(
+        site,
+        desk.id,
+        desk.projectName || desk.projectKey,
+        credentials,
+        fetchImpl,
+      );
+      return { ...desk, queues };
+    } catch (error) {
+      if (isJsmUnavailableError(error)) {
+        return { ...desk, queues: [] };
+      }
+      throw error;
+    }
   });
 
   return {
@@ -320,31 +367,34 @@ export async function fetchJsmQueueIssues(
 
   if (keysMissingType.length > 0) {
     try {
-      const enriched = await atlassianFetch<{ issues?: RawJiraIssue[] }>({
-        site,
-        credentials: options?.credentials,
-        path: '/rest/api/3/search/jql',
-        method: 'POST',
-        body: {
-          jql: `key in (${keysMissingType.join(', ')})`,
-          maxResults: keysMissingType.length,
-          fields: ['issuetype'],
-        },
-        fetchImpl: options?.fetchImpl,
-      });
-
       const typeByKey = new Map<string, { name: string; iconUrl?: string }>();
-      for (const item of enriched.issues ?? []) {
-        const it = item.fields?.issuetype;
-        if (item.key && (it?.name || it?.iconUrl)) {
-          const resolvedIconUrl =
-            it.iconUrl && it.iconUrl.startsWith('/')
-              ? `${site.baseUrl.replace(/\/+$/, '')}${it.iconUrl}`
-              : it.iconUrl;
-          typeByKey.set(item.key, {
-            name: it.name ?? 'Issue',
-            ...(resolvedIconUrl ? { iconUrl: resolvedIconUrl } : {}),
-          });
+      for (let i = 0; i < keysMissingType.length; i += JSM_ENRICH_CHUNK_SIZE) {
+        const chunk = keysMissingType.slice(i, i + JSM_ENRICH_CHUNK_SIZE);
+        const enriched = await atlassianFetch<{ issues?: RawJiraIssue[] }>({
+          site,
+          credentials: options?.credentials,
+          path: '/rest/api/3/search/jql',
+          method: 'POST',
+          body: {
+            jql: `key in (${chunk.join(', ')})`,
+            maxResults: chunk.length,
+            fields: ['issuetype'],
+          },
+          fetchImpl: options?.fetchImpl,
+        });
+
+        for (const item of enriched.issues ?? []) {
+          const it = item.fields?.issuetype;
+          if (item.key && (it?.name || it?.iconUrl)) {
+            const resolvedIconUrl =
+              it.iconUrl && it.iconUrl.startsWith('/')
+                ? `${site.baseUrl.replace(/\/+$/, '')}${it.iconUrl}`
+                : it.iconUrl;
+            typeByKey.set(item.key, {
+              name: it.name ?? 'Issue',
+              ...(resolvedIconUrl ? { iconUrl: resolvedIconUrl } : {}),
+            });
+          }
         }
       }
 
@@ -609,4 +659,147 @@ export async function answerIssueApproval(
     fetchImpl,
   });
   return mapRawApproval(raw, 0);
+}
+
+interface RawJsmRequestResponse {
+  requestType?: {
+    name?: string;
+  };
+}
+
+export async function getJsmRequestType(
+  site: SiteConfig,
+  issueKey: string,
+  credentials?: ApiTokenCredentials,
+  fetchImpl?: typeof fetch,
+): Promise<string | undefined> {
+  const validKey = assertValidIssueKey(issueKey);
+  try {
+    const raw = await atlassianFetch<RawJsmRequestResponse>({
+      site,
+      credentials,
+      path: `/rest/servicedeskapi/request/${encodeURIComponent(validKey)}?expand=requestType`,
+      method: 'GET',
+      fetchImpl,
+    });
+    const name = raw?.requestType?.name;
+    return typeof name === 'string' && name.trim() ? name.trim() : undefined;
+  } catch (error) {
+    if (isJsmUnavailableError(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+interface RawJsmParticipant {
+  accountId?: string;
+  displayName?: string;
+  avatarUrls?: Record<string, string>;
+  _links?: {
+    avatarUrls?: Record<string, string>;
+  };
+}
+
+function normalizeJsmParticipants(raw?: RawPaginatedResponse<RawJsmParticipant>): MentionUser[] {
+  const values = Array.isArray(raw?.values) ? raw.values : [];
+  const seen = new Set<string>();
+  const participants: MentionUser[] = [];
+  for (const entry of values) {
+    if (!entry || typeof entry !== 'object') continue;
+    const accountId = typeof entry.accountId === 'string' ? entry.accountId.trim() : '';
+    const displayName = typeof entry.displayName === 'string' ? entry.displayName.trim() : '';
+    if (!accountId || !displayName || seen.has(accountId)) continue;
+    seen.add(accountId);
+    const avatarUrl = pickJsmAvatarUrl(entry);
+    participants.push({
+      accountId,
+      displayName,
+      ...(avatarUrl ? { avatarUrl } : {}),
+    });
+  }
+  return participants;
+}
+
+function sanitizeParticipantAccountIds(accountIds: string[]): string[] {
+  if (!Array.isArray(accountIds)) {
+    throw new ApiError('VALIDATION_ERROR', 'Participant accountIds must be an array.');
+  }
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const id of accountIds) {
+    if (typeof id !== 'string') continue;
+    const trimmed = id.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    clean.push(trimmed);
+  }
+  if (clean.length === 0) {
+    throw new ApiError('VALIDATION_ERROR', 'At least one valid participant accountId is required.');
+  }
+  return clean;
+}
+
+export async function getRequestParticipants(
+  site: SiteConfig,
+  issueKey: string,
+  credentials?: ApiTokenCredentials,
+  fetchImpl?: typeof fetch,
+): Promise<MentionUser[]> {
+  const validKey = assertValidIssueKey(issueKey);
+  try {
+    const raw = await atlassianFetch<RawPaginatedResponse<RawJsmParticipant>>({
+      site,
+      credentials,
+      path: `/rest/servicedeskapi/request/${encodeURIComponent(validKey)}/participant?limit=50`,
+      method: 'GET',
+      fetchImpl,
+    });
+    return normalizeJsmParticipants(raw);
+  } catch (error) {
+    if (isJsmUnavailableError(error)) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+export async function addRequestParticipants(
+  site: SiteConfig,
+  issueKey: string,
+  accountIds: string[],
+  credentials?: ApiTokenCredentials,
+  fetchImpl?: typeof fetch,
+): Promise<MentionUser[]> {
+  const validKey = assertValidIssueKey(issueKey);
+  const cleanIds = sanitizeParticipantAccountIds(accountIds);
+  const raw = await atlassianFetch<RawPaginatedResponse<RawJsmParticipant>>({
+    site,
+    credentials,
+    path: `/rest/servicedeskapi/request/${encodeURIComponent(validKey)}/participant`,
+    method: 'POST',
+    body: { accountIds: cleanIds },
+    fetchImpl,
+  });
+  return normalizeJsmParticipants(raw);
+}
+
+export async function removeRequestParticipants(
+  site: SiteConfig,
+  issueKey: string,
+  accountIds: string[],
+  credentials?: ApiTokenCredentials,
+  fetchImpl?: typeof fetch,
+): Promise<MentionUser[]> {
+  const validKey = assertValidIssueKey(issueKey);
+  const cleanIds = sanitizeParticipantAccountIds(accountIds);
+  const raw = await atlassianFetch<RawPaginatedResponse<RawJsmParticipant> | undefined>({
+    site,
+    credentials,
+    path: `/rest/servicedeskapi/request/${encodeURIComponent(validKey)}/participant`,
+    method: 'DELETE',
+    body: { accountIds: cleanIds },
+    fetchImpl,
+  });
+  return normalizeJsmParticipants(raw);
 }

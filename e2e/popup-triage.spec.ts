@@ -113,4 +113,48 @@ test.describe('Popup Triage & Queue Management', () => {
     await expect(popup.locator('[data-issue-key="SUP-102"]')).toBeVisible();
     await expect(popup.locator('[data-issue-key="ENG-201"]')).toHaveCount(0);
   });
+
+  test('paginates long queues with sticky pagination controls based on Display pageSize', async ({
+    mockServer,
+    openOptions,
+    openPopup,
+  }) => {
+    // Configure 10 issues per page in Options -> Display
+    const options = await openOptions('#display');
+    const pageSizeSelect = options.locator('#qbrief-page-size-select');
+    await pageSizeSelect.selectOption('10');
+    await expect(pageSizeSelect).toHaveValue('10');
+
+    // Seed 11 additional issues so Recently Updated has 15 issues total (> 10 per page)
+    mockServer.seedExtraIssues(11);
+
+    const popup = await openPopup();
+    await popup.getByRole('combobox', { name: 'Select queue' }).selectOption('demo-recently-updated');
+    await popup.getByRole('button', { name: 'Sync queue' }).click();
+
+    const pagination = popup.getByRole('navigation', { name: 'Issue list pagination' });
+    await expect(pagination).toBeVisible();
+    await expect(pagination.getByText('1–10 of 15')).toBeVisible();
+    await expect(pagination.getByText('1 / 2')).toBeVisible();
+    await expect(popup.locator('[data-issue-row="true"]')).toHaveCount(10);
+
+    const prevBtn = pagination.getByRole('button', { name: 'Previous page' });
+    const nextBtn = pagination.getByRole('button', { name: 'Next page' });
+    await expect(prevBtn).toBeDisabled();
+    await expect(nextBtn).toBeEnabled();
+
+    // Navigate to page 2
+    await nextBtn.click();
+    await expect(pagination.getByText('11–15 of 15')).toBeVisible();
+    await expect(pagination.getByText('2 / 2')).toBeVisible();
+    await expect(popup.locator('[data-issue-row="true"]')).toHaveCount(5);
+    await expect(prevBtn).toBeEnabled();
+    await expect(nextBtn).toBeDisabled();
+
+    // Navigate back to page 1
+    await prevBtn.click();
+    await expect(pagination.getByText('1–10 of 15')).toBeVisible();
+    await expect(pagination.getByText('1 / 2')).toBeVisible();
+    await expect(popup.locator('[data-issue-row="true"]')).toHaveCount(10);
+  });
 });

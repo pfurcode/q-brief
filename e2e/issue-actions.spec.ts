@@ -108,11 +108,23 @@ test.describe('Issue Actions & JSM Details', () => {
     await expect(popup.getByText('30m')).toBeVisible();
     await expect(popup.getByText('Reviewed Okta SAML trace logs.')).toBeVisible();
 
-    // Approvals tab + approve action
+    // Prominent pending approval banner visible immediately on ticket load
+    const approvalBanner = popup.getByRole('region', { name: 'Pending approvals' });
+    await expect(approvalBanner).toBeVisible();
+    await expect(approvalBanner.getByText('Your approval is required')).toBeVisible();
+    await expect(approvalBanner.getByText('Security Exception Approval')).toBeVisible();
+
+    // Approve directly from the banner and verify auto-refresh of ticket status
+    await approvalBanner.getByRole('button', { name: 'Approve' }).click();
+    await expect(approvalBanner).toBeHidden();
+    await expect(
+      popup.getByRole('button', { name: /Status: In Progress\. Click to change status/i }),
+    ).toBeVisible();
+
+    // Approvals tab reflects the updated decision
     await popup.getByRole('tab', { name: 'Approvals' }).click();
     await expect(popup.getByText('Security Exception Approval')).toBeVisible();
-    await popup.getByRole('button', { name: 'Approve' }).click();
-    await expect(popup.getByText('approved', { exact: true }).first()).toBeVisible();
+    await expect(popup.getByText('Approved', { exact: true }).first()).toBeVisible();
 
     expect(
       mockServer.requests.some(
@@ -180,6 +192,90 @@ test.describe('Issue Actions & JSM Details', () => {
       mockServer.requests.some(
         (r) =>
           r.method === 'DELETE' && /^\/rest\/api\/3\/issue\/SUP-101\/worklog\/.+/.test(r.pathname),
+      ),
+    ).toBe(true);
+  });
+
+  test('toggles watch status, manages JSM participants, and uploads an attachment', async ({
+    openPopup,
+    mockServer,
+  }) => {
+    const popup = await openPopup();
+
+    await expect(
+      popup.getByRole('heading', { name: 'VPN authentication failing on macOS' }),
+    ).toBeVisible();
+
+    // 1. Watch / Unwatch toggle
+    const watchBtn = popup.getByRole('button', { name: 'Watch', exact: true });
+    await expect(watchBtn).toBeVisible();
+    await expect(watchBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(watchBtn).toContainText('1');
+
+    await watchBtn.click();
+
+    const unwatchBtn = popup.getByRole('button', { name: 'Stop watching', exact: true });
+    await expect(unwatchBtn).toBeVisible();
+    await expect(unwatchBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(unwatchBtn).toContainText('2');
+    expect(
+      mockServer.requests.some(
+        (r) => r.method === 'POST' && r.pathname === '/rest/api/3/issue/SUP-101/watchers',
+      ),
+    ).toBe(true);
+
+    await unwatchBtn.click();
+    await expect(popup.getByRole('button', { name: 'Watch', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    expect(
+      mockServer.requests.some(
+        (r) => r.method === 'DELETE' && r.pathname === '/rest/api/3/issue/SUP-101/watchers',
+      ),
+    ).toBe(true);
+
+    // 2. Add & remove JSM request participant
+    await popup.getByRole('button', { name: 'Add participant' }).click();
+    const participantInput = popup.getByPlaceholder('Search people to add…');
+    await expect(participantInput).toBeVisible();
+    await participantInput.fill('Sam');
+
+    await popup.getByRole('option', { name: 'Sam Chen' }).click();
+    await expect(
+      popup.getByRole('button', { name: /Remove participant: Sam Chen/i }),
+    ).toBeVisible();
+    expect(
+      mockServer.requests.some(
+        (r) =>
+          r.method === 'POST' && r.pathname === '/rest/servicedeskapi/request/SUP-101/participant',
+      ),
+    ).toBe(true);
+
+    await popup.getByRole('button', { name: /Remove participant: Sam Chen/i }).click();
+    await expect(
+      popup.getByRole('button', { name: /Remove participant: Sam Chen/i }),
+    ).toBeHidden();
+    expect(
+      mockServer.requests.some(
+        (r) =>
+          r.method === 'DELETE' &&
+          r.pathname === '/rest/servicedeskapi/request/SUP-101/participant',
+      ),
+    ).toBe(true);
+
+    // 3. Upload an attachment
+    const fileInput = popup.locator('input[type="file"][aria-label="Upload"]');
+    await fileInput.setInputFiles({
+      name: 'diagnostics.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('VPN SAML diagnostic output'),
+    });
+
+    await expect(popup.getByRole('link', { name: /diagnostics\.txt/i })).toBeVisible();
+    expect(
+      mockServer.requests.some(
+        (r) => r.method === 'POST' && r.pathname === '/rest/api/3/issue/SUP-101/attachments',
       ),
     ).toBe(true);
   });

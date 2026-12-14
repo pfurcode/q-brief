@@ -86,6 +86,7 @@ function PopupContent({ state }: { state: ReturnType<typeof useQBriefState> }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [sortBy, setSortBy] = useState<SortField>(() => readStoredSortBy());
+  const [currentPage, setCurrentPage] = useState(1);
   const [loadingMore, setLoadingMore] = useState(false);
   const [managingQueues, setManagingQueues] = useState(false);
   const [railTransition, setRailTransition] = useState<'none' | 'enter' | 'return'>('none');
@@ -205,6 +206,23 @@ function PopupContent({ state }: { state: ReturnType<typeof useQBriefState> }) {
       unreadSet,
       local.currentUser?.accountId,
     ],
+  );
+
+  const pageSize = Math.max(1, sync.ui.display.pageSize ?? 25);
+  const totalPages = Math.max(1, Math.ceil(visibleIssues.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [activeQueueId, searchQuery, quickFilter, sortBy, pageSize]);
+
+  useEffect(() => {
+    setCurrentPage((p) => (p > totalPages ? totalPages : p));
+  }, [totalPages]);
+
+  const pagedIssues = useMemo(
+    () => visibleIssues.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [visibleIssues, safePage, pageSize],
   );
 
   const quickFilterCounts = useMemo(() => {
@@ -532,7 +550,11 @@ function PopupContent({ state }: { state: ReturnType<typeof useQBriefState> }) {
                 listRef={listRef}
                 loading={loading}
                 enabledQueuesCount={enabledQueues.length}
-                visibleIssues={visibleIssues}
+                visibleIssues={pagedIssues}
+                totalVisibleCount={visibleIssues.length}
+                currentPage={safePage}
+                totalPages={totalPages}
+                pageSize={pageSize}
                 rawIssuesCount={rawIssues.length}
                 directIssueKey={directIssueKey}
                 allHiddenBySpaces={allHiddenBySpaces}
@@ -555,6 +577,7 @@ function PopupContent({ state }: { state: ReturnType<typeof useQBriefState> }) {
                 onContextMenu={handleRowContextMenu}
                 onNotify={showToast}
                 onLoadMore={() => void handleLoadMore()}
+                onPageChange={setCurrentPage}
                 onListKeyDown={handleListKeyDown}
               />
 

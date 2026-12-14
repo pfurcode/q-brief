@@ -84,6 +84,16 @@ interface MockWorklogEntry {
   comment: string;
 }
 
+interface MockAttachment {
+  id: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  created: string;
+  content: string;
+  author: MockUser;
+}
+
 interface MockIssue {
   id: string;
   key: string;
@@ -100,8 +110,11 @@ interface MockIssue {
     updated: string;
     created: string;
     comments: MockComment[];
+    attachment: MockAttachment[];
     [key: string]: unknown;
   };
+  watchers: { watchCount: number; isWatching: boolean };
+  participants: MockUser[];
   slas: MockSla[];
   approvals: MockApproval[];
   history: MockHistoryEntry[];
@@ -198,7 +211,10 @@ function createInitialIssues(): Map<string, MockIssue> {
             properties: [{ key: 'sd.public.comment', value: { internal: true } }],
           },
         ],
+        attachment: [],
       },
+      watchers: { watchCount: 1, isWatching: false },
+      participants: [],
       slas: [
         {
           id: 'sla-1',
@@ -265,7 +281,10 @@ function createInitialIssues(): Map<string, MockIssue> {
         created: '2026-12-13T17:00:00.000Z',
         updated: '2026-12-13T20:30:00.000Z',
         comments: [],
+        attachment: [],
       },
+      watchers: { watchCount: 1, isWatching: false },
+      participants: [],
       slas: [
         {
           id: 'sla-3',
@@ -297,7 +316,10 @@ function createInitialIssues(): Map<string, MockIssue> {
         created: '2026-12-13T15:00:00.000Z',
         updated: '2026-12-13T22:00:00.000Z',
         comments: [],
+        attachment: [],
       },
+      watchers: { watchCount: 1, isWatching: false },
+      participants: [],
       slas: [],
       approvals: [],
       history: [],
@@ -319,7 +341,10 @@ function createInitialIssues(): Map<string, MockIssue> {
         created: '2026-12-13T14:00:00.000Z',
         updated: '2026-12-13T19:00:00.000Z',
         comments: [],
+        attachment: [],
       },
+      watchers: { watchCount: 1, isWatching: false },
+      participants: [],
       slas: [],
       approvals: [],
       history: [],
@@ -382,6 +407,10 @@ function serializeDetailIssue(issue: MockIssue) {
     key: issue.key,
     fields: {
       ...issue.fields,
+      watches: {
+        watchCount: issue.watchers.watchCount,
+        isWatching: issue.watchers.isWatching,
+      },
       ...(totalSpentSeconds > 0
         ? {
             timetracking: {
@@ -452,24 +481,50 @@ function matchesJql(issue: MockIssue, jql: string): boolean {
   return true;
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readRawBody(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return Buffer.concat(chunks);
+}
+
+function parseJsonBuffer(buf: Buffer): Record<string, unknown> {
+  const raw = buf.toString('utf8').trim();
   if (!raw) return {};
   try {
-    return JSON.parse(raw) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : { value: parsed };
   } catch {
     return {};
   }
+}
+
+function parseMultipartFile(buf: Buffer): { filename: string; mimeType: string; size: number } {
+  const text = buf.toString('latin1');
+  const nameMatch = /filename="([^"]+)"/i.exec(text);
+  const typeMatch = /Content-Type:\s*([^\r\n;]+)/i.exec(text);
+  const headerEnd = text.indexOf('\r\n\r\n');
+  let size = buf.length;
+  if (headerEnd >= 0) {
+    const bodyPart = text.slice(headerEnd + 4);
+    const boundaryIdx = bodyPart.indexOf('\r\n--');
+    size = boundaryIdx >= 0 ? boundaryIdx : bodyPart.length;
+  }
+  return {
+    filename: nameMatch?.[1] || 'upload.bin',
+    mimeType: typeMatch?.[1]?.trim() || 'application/octet-stream',
+    size: Math.max(1, size),
+  };
 }
 
 export class MockJiraServer {
   private server: http.Server | null = null;
   private issues = createInitialIssues();
   private commentSeq = 200;
+  private attachmentSeq = 100;
   private authError = false;
   readonly requests: MockRequestLog[] = [];
   origin = '';
@@ -477,12 +532,46 @@ export class MockJiraServer {
   reset(): void {
     this.issues = createInitialIssues();
     this.commentSeq = 200;
+    this.attachmentSeq = 100;
     this.authError = false;
     this.requests.length = 0;
   }
 
   setAuthError(enabled: boolean): void {
     this.authError = enabled;
+  }
+
+  seedExtraIssues(count: number): void {
+    const baseMs = Date.parse('2026-12-13T12:00:00.000Z');
+    for (let i = 1; i <= count; i += 1) {
+      const key = `SUP-${300 + i}`;
+      const ts = new Date(baseMs - i * 60_000).toISOString();
+      this.issues.set(key, {
+        id: String(20300 + i),
+        key,
+        fields: {
+          summary: `Paginated support ticket #${i}`,
+          description: makeAdfDoc(`Generated test ticket ${i} for pagination verification.`),
+          issuetype: { name: 'Service Request' },
+          status: STATUSES.open,
+          priority: PRIORITIES[2],
+          assignee: USERS.sam,
+          reporter: USERS.taylor,
+          project: { key: 'SUP', name: 'IT Support', projectTypeKey: 'service_desk' },
+          labels: ['pagination'],
+          created: ts,
+          updated: ts,
+          comments: [],
+          attachment: [],
+        },
+        watchers: { watchCount: 1, isWatching: false },
+        participants: [],
+        slas: [],
+        approvals: [],
+        history: [],
+        worklogs: [],
+      });
+    }
   }
 
   async start(): Promise<string> {
@@ -547,7 +636,15 @@ export class MockJiraServer {
     const url = new URL(req.url ?? '/', this.origin || 'http://127.0.0.1');
     const pathname = url.pathname;
     const method = req.method ?? 'GET';
-    const body = method === 'POST' || method === 'PUT' ? await readJsonBody(req) : undefined;
+    const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
+    const rawBody =
+      method === 'POST' || method === 'PUT' || method === 'DELETE'
+        ? await readRawBody(req)
+        : undefined;
+    const body =
+      rawBody && !contentType.includes('multipart/form-data')
+        ? parseJsonBuffer(rawBody)
+        : undefined;
 
     this.requests.push({
       method,
@@ -660,6 +757,7 @@ export class MockJiraServer {
           ASSIGN_ISSUES: { havePermission: true },
           TRANSITION_ISSUES: { havePermission: true },
           EDIT_ISSUES: { havePermission: true },
+          CREATE_ATTACHMENTS: { havePermission: true },
           EDIT_OWN_COMMENTS: { havePermission: true },
           EDIT_ALL_COMMENTS: { havePermission: true },
           DELETE_OWN_COMMENTS: { havePermission: true },
@@ -796,7 +894,140 @@ export class MockJiraServer {
         ...ap,
         approverDecision: decision,
       }));
+      if (issue) {
+        issue.fields.status = decision === 'approved' ? STATUSES.inProgress : STATUSES.done;
+        issue.fields.updated = new Date().toISOString();
+      }
       this.sendJson(req, res, 200, approval);
+      return;
+    }
+
+    // JSM Participants: GET/POST/DELETE /rest/servicedeskapi/request/:key/participant
+    const participantMatch = /^\/rest\/servicedeskapi\/request\/([^/]+)\/participant$/.exec(
+      pathname,
+    );
+    if (participantMatch) {
+      const key = decodeURIComponent(participantMatch[1]).toUpperCase();
+      const issue = this.issues.get(key);
+      if (!issue || issue.fields.project.projectTypeKey !== 'service_desk') {
+        this.sendJson(req, res, 404, { errorMessage: 'Not a JSM request' });
+        return;
+      }
+      if (method === 'GET') {
+        this.sendJson(req, res, 200, {
+          size: issue.participants.length,
+          isLastPage: true,
+          values: issue.participants,
+        });
+        return;
+      }
+      if (method === 'POST') {
+        const ids = Array.isArray(body?.accountIds)
+          ? (body.accountIds as unknown[]).filter((v): v is string => typeof v === 'string')
+          : [];
+        for (const accountId of ids) {
+          if (issue.participants.some((p) => p.accountId === accountId)) continue;
+          const matched = ALL_USERS.find((u) => u.accountId === accountId) ?? {
+            accountId,
+            displayName: accountId,
+            emailAddress: `${accountId}@demo.atlassian.net`,
+            active: true,
+            accountType: 'atlassian' as const,
+          };
+          issue.participants.push(matched);
+        }
+        issue.fields.updated = new Date().toISOString();
+        this.sendJson(req, res, 200, {
+          size: issue.participants.length,
+          isLastPage: true,
+          values: issue.participants,
+        });
+        return;
+      }
+      if (method === 'DELETE') {
+        const ids = new Set<string>(
+          Array.isArray(body?.accountIds)
+            ? (body.accountIds as unknown[]).filter((v): v is string => typeof v === 'string')
+            : [],
+        );
+        const queryAccountId = url.searchParams.get('accountId');
+        if (queryAccountId) ids.add(queryAccountId);
+        issue.participants = issue.participants.filter((p) => !ids.has(p.accountId));
+        issue.fields.updated = new Date().toISOString();
+        this.sendJson(req, res, 200, {
+          size: issue.participants.length,
+          isLastPage: true,
+          values: issue.participants,
+        });
+        return;
+      }
+    }
+
+    // Issue watchers: GET/POST/DELETE /rest/api/3/issue/:key/watchers
+    const issueWatchersMatch = /^\/rest\/api\/3\/issue\/([^/]+)\/watchers$/.exec(pathname);
+    if (issueWatchersMatch) {
+      const key = decodeURIComponent(issueWatchersMatch[1]).toUpperCase();
+      const issue = this.issues.get(key);
+      if (!issue) {
+        this.sendJson(req, res, 404, { errorMessages: ['Issue does not exist.'] });
+        return;
+      }
+      if (method === 'GET') {
+        this.sendJson(req, res, 200, {
+          self: `${this.origin}/rest/api/3/issue/${key}/watchers`,
+          isWatching: issue.watchers.isWatching,
+          watchCount: issue.watchers.watchCount,
+        });
+        return;
+      }
+      if (method === 'POST') {
+        if (!issue.watchers.isWatching) {
+          issue.watchers = {
+            watchCount: issue.watchers.watchCount + 1,
+            isWatching: true,
+          };
+        }
+        this.sendNoContent(req, res);
+        return;
+      }
+      if (method === 'DELETE') {
+        if (issue.watchers.isWatching) {
+          issue.watchers = {
+            watchCount: Math.max(0, issue.watchers.watchCount - 1),
+            isWatching: false,
+          };
+        }
+        this.sendNoContent(req, res);
+        return;
+      }
+    }
+
+    // Issue attachments: POST /rest/api/3/issue/:key/attachments
+    const issueAttachmentsMatch = /^\/rest\/api\/3\/issue\/([^/]+)\/attachments$/.exec(pathname);
+    if (method === 'POST' && issueAttachmentsMatch) {
+      const key = decodeURIComponent(issueAttachmentsMatch[1]).toUpperCase();
+      const issue = this.issues.get(key);
+      if (!issue) {
+        this.sendJson(req, res, 404, { errorMessages: ['Issue does not exist.'] });
+        return;
+      }
+      const parsed = rawBody
+        ? parseMultipartFile(rawBody)
+        : { filename: 'upload.bin', mimeType: 'application/octet-stream', size: 1 };
+      const id = `att-${++this.attachmentSeq}`;
+      const now = new Date().toISOString();
+      const attachment: MockAttachment = {
+        id,
+        filename: parsed.filename,
+        mimeType: parsed.mimeType,
+        size: parsed.size,
+        created: now,
+        content: `${this.origin}/rest/api/3/attachment/content/${id}`,
+        author: USERS.alex,
+      };
+      issue.fields.attachment.push(attachment);
+      issue.fields.updated = now;
+      this.sendJson(req, res, 200, [attachment]);
       return;
     }
 

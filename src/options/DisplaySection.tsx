@@ -1,9 +1,11 @@
-import { Eye, RotateCcw } from 'lucide-react';
+import { ChevronDown, Eye, RotateCcw } from 'lucide-react';
 import { useI18n } from '../core/i18n/index.tsx';
 import type { MessageKey } from '../core/i18n/messages.ts';
 import { updateSyncConfig } from '../core/storage/repo';
 import {
   DEFAULT_DISPLAY_OPTIONS,
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
   sanitizeDisplayOptions,
   type DisplayOptions,
   type SyncStorageSchema,
@@ -15,8 +17,10 @@ interface DisplaySectionProps {
   onSyncConfigChange: (next: SyncStorageSchema) => void;
 }
 
+type BooleanDisplayKey = Exclude<keyof DisplayOptions, 'pageSize'>;
+
 interface DisplayToggleDef {
-  key: keyof DisplayOptions;
+  key: BooleanDisplayKey;
   labelKey: MessageKey;
 }
 
@@ -38,7 +42,7 @@ const LIST_TOGGLES: readonly DisplayToggleDef[] = [
   { key: 'listShowUpdated', labelKey: 'display.field.listUpdated' },
 ];
 
-const ALL_KEYS: readonly (keyof DisplayOptions)[] = [
+const ALL_KEYS: readonly BooleanDisplayKey[] = [
   ...DETAIL_TOGGLES.map((item) => item.key),
   ...LIST_TOGGLES.map((item) => item.key),
 ];
@@ -47,7 +51,8 @@ export function DisplaySection({ syncConfig, onSyncConfigChange }: DisplaySectio
   const { t } = useI18n();
   const display = sanitizeDisplayOptions(syncConfig.ui.display);
   const enabledCount = ALL_KEYS.reduce((acc, key) => acc + (display[key] ? 1 : 0), 0);
-  const hasCustomizations = enabledCount < ALL_KEYS.length;
+  const hasCustomizations =
+    enabledCount < ALL_KEYS.length || display.pageSize !== DEFAULT_DISPLAY_OPTIONS.pageSize;
 
   const updateDisplay = async (patch: Partial<DisplayOptions>) => {
     const next = await updateSyncConfig((prev) => ({
@@ -163,6 +168,55 @@ export function DisplaySection({ syncConfig, onSyncConfigChange }: DisplaySectio
                 </label>
               );
             })}
+          </div>
+        </div>
+
+        {/* Issue list pagination */}
+        <div className="px-[var(--options-card-inset)] py-5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <label
+              htmlFor="qbrief-page-size-select"
+              className="text-[13px] font-medium text-[var(--ds-text,#172b4d)] block"
+            >
+              {t('display.paginationTitle')}
+            </label>
+            <div className="text-xs text-[var(--ds-text-subtlest,#626f86)] mt-0.5">
+              {t('display.paginationHint')}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <span className="text-xs text-[var(--ds-text-subtle,#44546f)]">
+              {t('display.pageSizeLabel')}
+            </span>
+            <div className="relative inline-flex items-center">
+              <select
+                id="qbrief-page-size-select"
+                aria-label={t('display.pageSizeLabel')}
+                value={display.pageSize}
+                onChange={(e) => {
+                  const nextSize = Number(e.target.value);
+                  if (Number.isFinite(nextSize)) {
+                    void updateDisplay({ pageSize: nextSize });
+                  }
+                }}
+                className="ads-select h-8 pl-2.5 pr-7 text-xs font-medium min-w-[152px]"
+              >
+                {PAGE_SIZE_OPTIONS.map((count) => (
+                  <option key={count} value={count}>
+                    {count === DEFAULT_PAGE_SIZE
+                      ? `${t('display.pageSizeOption', { count })} (${t('common.default')})`
+                      : t('display.pageSizeOption', { count })}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                className="w-3.5 h-3.5 absolute right-2 pointer-events-none"
+                strokeWidth={2}
+                style={{ color: 'var(--ds-icon-subtle)' }}
+                aria-hidden="true"
+              />
+            </div>
           </div>
         </div>
       </div>

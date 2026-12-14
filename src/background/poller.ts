@@ -13,6 +13,7 @@ import {
   mergeAssetLabels,
   type ApiTokenCredentials,
   type CustomFieldConfig,
+  type IssueSummary,
   type QueueConfig,
   type QueueSnapshot,
   type SiteConfig,
@@ -24,6 +25,7 @@ import { computePollNotifications, dispatchPollNotifications } from './notifier.
 
 export const POLL_ALARM_NAME = 'qbrief-poll';
 export const BACKOFF_ALARM_NAME = 'qbrief-backoff';
+export const MAX_FETCHED_ISSUES_PER_QUEUE = 1000;
 const POLL_LOCK_KEY = 'qbrief_poll_lock_v1';
 const POLL_LOCK_TTL_MS = 2 * 60_000;
 
@@ -182,8 +184,83 @@ export async function pollSingleQueue(
       );
     }
 
-    const jsmResult = await fetchJsmQueueIssues(site, queue.serviceDeskId, queue.jsmQueueId, {
-      limit: 50,
+    const MAX_JSM_PAGES = 25;
+    const seenKeys = new Set<string>();
+    const issues: IssueSummary[] = [];
+    let start = 0;
+    let lastReportedTotal = 0;
+    let nextOffsetToken: string | undefined;
+
+    for (
+      let pageIndex = 0;
+      pageIndex < MAX_JSM_PAGES && issues.length < MAX_FETCHED_ISSUES_PER_QUEUE;
+      pageIndex += 1
+    ) {
+      const page = await fetchJsmQueueIssues(site, queue.serviceDeskId, queue.jsmQueueId, {
+        start,
+        limit: 50,
+        credentials,
+        ...(fetchImpl ? { fetchImpl } : {}),
+        ...(cfOptions?.customFields ? { customFields: cfOptions.customFields } : {}),
+        ...(cfOptions?.assetLabels ? { assetLabels: cfOptions.assetLabels } : {}),
+        ...(cfOptions?.cachedWorkspaceId !== undefined
+          ? { cachedWorkspaceId: cfOptions.cachedWorkspaceId }
+          : {}),
+        ...(cfOptions?.onResolvedAssets ? { onResolvedAssets: cfOptions.onResolvedAssets } : {}),
+      });
+
+      lastReportedTotal = Math.max(lastReportedTotal, page.totalCount);
+
+      let addedThisPage = 0;
+      for (const issue of page.issues) {
+        if (seenKeys.has(issue.key)) {
+          continue;
+        }
+        seenKeys.add(issue.key);
+        issues.push(issue);
+        addedThisPage += 1;
+        if (issues.length >= MAX_FETCHED_ISSUES_PER_QUEUE) {
+          break;
+        }
+      }
+
+      start += page.issues.length;
+
+      if (page.isLastPage || page.issues.length === 0 || addedThisPage === 0) {
+        nextOffsetToken = undefined;
+        break;
+      }
+
+      if (issues.length >= MAX_FETCHED_ISSUES_PER_QUEUE || pageIndex + 1 >= MAX_JSM_PAGES) {
+        nextOffsetToken = String(start);
+        break;
+      }
+    }
+
+    return {
+      queueId: queue.id,
+      fetchedAt: Date.now(),
+      totalCount: Math.max(lastReportedTotal, issues.length),
+      issues,
+      ...(nextOffsetToken !== undefined ? { nextPageToken: nextOffsetToken } : {}),
+    };
+  }
+
+  const MAX_JQL_PAGES = 15;
+  const jql = queue.jql ?? '';
+  const seenKeys = new Set<string>();
+  const issues: IssueSummary[] = [];
+  let cursor: string | undefined;
+  let nextPageToken: string | undefined;
+
+  for (
+    let pageIndex = 0;
+    pageIndex < MAX_JQL_PAGES && issues.length < MAX_FETCHED_ISSUES_PER_QUEUE;
+    pageIndex += 1
+  ) {
+    const page = await searchJql(site, jql, {
+      maxResults: 100,
+      ...(cursor !== undefined ? { nextPageToken: cursor } : {}),
       credentials,
       ...(fetchImpl ? { fetchImpl } : {}),
       ...(cfOptions?.customFields ? { customFields: cfOptions.customFields } : {}),
@@ -194,33 +271,45 @@ export async function pollSingleQueue(
       ...(cfOptions?.onResolvedAssets ? { onResolvedAssets: cfOptions.onResolvedAssets } : {}),
     });
 
-    return {
-      queueId: queue.id,
-      fetchedAt: Date.now(),
-      totalCount: jsmResult.totalCount,
-      issues: jsmResult.issues,
-    };
+    let addedThisPage = 0;
+    for (const issue of page.issues) {
+      if (seenKeys.has(issue.key)) {
+        continue;
+      }
+      seenKeys.add(issue.key);
+      issues.push(issue);
+      addedThisPage += 1;
+      if (issues.length >= MAX_FETCHED_ISSUES_PER_QUEUE) {
+        break;
+      }
+    }
+
+    const pageNextToken = page.isLast === true ? undefined : page.nextPageToken;
+    if (!pageNextToken || page.issues.length === 0 || addedThisPage === 0) {
+      nextPageToken = undefined;
+      break;
+    }
+
+    if (issues.length >= MAX_FETCHED_ISSUES_PER_QUEUE || pageIndex + 1 >= MAX_JQL_PAGES) {
+      nextPageToken = pageNextToken;
+      break;
+    }
+
+    if (pageNextToken === cursor) {
+      nextPageToken = undefined;
+      break;
+    }
+
+    cursor = pageNextToken;
   }
 
-  const jql = queue.jql ?? '';
-  const searchResult = await searchJql(site, jql, {
-    maxResults: 50,
-    credentials,
-    ...(fetchImpl ? { fetchImpl } : {}),
-    ...(cfOptions?.customFields ? { customFields: cfOptions.customFields } : {}),
-    ...(cfOptions?.assetLabels ? { assetLabels: cfOptions.assetLabels } : {}),
-    ...(cfOptions?.cachedWorkspaceId !== undefined
-      ? { cachedWorkspaceId: cfOptions.cachedWorkspaceId }
-      : {}),
-    ...(cfOptions?.onResolvedAssets ? { onResolvedAssets: cfOptions.onResolvedAssets } : {}),
-  });
-
-  let totalCount = searchResult.issues.length;
-  if (searchResult.nextPageToken) {
+  let totalCount = issues.length;
+  if (nextPageToken) {
     try {
-      totalCount = await getApproximateCount(site, jql, credentials, fetchImpl);
+      const approx = await getApproximateCount(site, jql, credentials, fetchImpl);
+      totalCount = Math.max(approx, issues.length);
     } catch {
-      totalCount = searchResult.issues.length;
+      totalCount = issues.length;
     }
   }
 
@@ -228,10 +317,8 @@ export async function pollSingleQueue(
     queueId: queue.id,
     fetchedAt: Date.now(),
     totalCount,
-    issues: searchResult.issues,
-    ...(searchResult.nextPageToken !== undefined
-      ? { nextPageToken: searchResult.nextPageToken }
-      : {}),
+    issues,
+    ...(nextPageToken !== undefined ? { nextPageToken } : {}),
   };
 }
 

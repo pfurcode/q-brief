@@ -144,18 +144,20 @@ export interface AtlassianFetchOptions {
   fetchImpl?: typeof fetch;
 }
 
-export async function atlassianFetch<T>(options: AtlassianFetchOptions): Promise<T> {
-  const {
-    site,
-    credentials,
-    path,
-    method = 'GET',
-    body,
-    headers: extraHeaders,
-    timeoutMs = method === 'GET' ? 15_000 : 20_000,
-    fetchImpl = fetch,
-  } = options;
+export interface AtlassianUploadFileOptions {
+  site: SiteConfig;
+  credentials?: ApiTokenCredentials;
+  path: string;
+  formData: FormData;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
 
+function resolveAtlassianRequestBase(
+  site: SiteConfig,
+  path: string,
+): { baseUrl: string; normalizedPath: string; url: string } {
   let baseUrl: string;
   try {
     baseUrl = normalizeSiteUrl(site.baseUrl);
@@ -166,61 +168,14 @@ export async function atlassianFetch<T>(options: AtlassianFetchOptions): Promise
     );
   }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const url = `${baseUrl}${normalizedPath}`;
+  return { baseUrl, normalizedPath, url: `${baseUrl}${normalizedPath}` };
+}
 
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    ...(extraHeaders ?? {}),
-  };
-
-  if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-
-  let fetchCredentials: RequestCredentials;
-  if (site.authMode === 'api_token') {
-    if (!credentials?.email || !credentials?.token) {
-      throw new ApiError(
-        'SESSION_EXPIRED',
-        'API token credentials are missing. Re-enter your email and token in Options.',
-      );
-    }
-    fetchCredentials = 'omit';
-    headers['Authorization'] = `Basic ${encodeBasicAuth(credentials.email, credentials.token)}`;
-  } else {
-    fetchCredentials = 'include';
-    if (method !== 'GET') {
-      headers['X-Atlassian-Token'] = 'no-check';
-    }
-  }
-
-  const controller = new AbortController();
-  const timerId = setTimeout(() => controller.abort(), timeoutMs);
-
-  let response: Response;
-  try {
-    response = await fetchImpl(url, {
-      method,
-      headers,
-      credentials: fetchCredentials,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: controller.signal,
-    });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      throw error;
-    }
-    if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
-      throw new ApiError('NETWORK_ERROR', `Request timed out after ${timeoutMs}ms.`);
-    }
-    throw new ApiError(
-      'NETWORK_ERROR',
-      error instanceof Error ? error.message : 'Network request failed.',
-    );
-  } finally {
-    clearTimeout(timerId);
-  }
-
+async function normalizeAtlassianJsonResponse<T>(
+  response: Response,
+  baseUrl: string,
+  normalizedPath: string,
+): Promise<T> {
   if (response.status === 401) {
     throw new ApiError('SESSION_EXPIRED', 'Atlassian session expired or unauthorized.', {
       status: 401,
@@ -295,6 +250,140 @@ export async function atlassianFetch<T>(options: AtlassianFetchOptions): Promise
   }
 
   return (await response.json()) as T;
+}
+
+export async function atlassianFetch<T>(options: AtlassianFetchOptions): Promise<T> {
+  const {
+    site,
+    credentials,
+    path,
+    method = 'GET',
+    body,
+    headers: extraHeaders,
+    timeoutMs = method === 'GET' ? 15_000 : 20_000,
+    fetchImpl = fetch,
+  } = options;
+
+  const { baseUrl, normalizedPath, url } = resolveAtlassianRequestBase(site, path);
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(extraHeaders ?? {}),
+  };
+
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  let fetchCredentials: RequestCredentials;
+  if (site.authMode === 'api_token') {
+    if (!credentials?.email || !credentials?.token) {
+      throw new ApiError(
+        'SESSION_EXPIRED',
+        'API token credentials are missing. Re-enter your email and token in Options.',
+      );
+    }
+    fetchCredentials = 'omit';
+    headers['Authorization'] = `Basic ${encodeBasicAuth(credentials.email, credentials.token)}`;
+  } else {
+    fetchCredentials = 'include';
+    if (method !== 'GET') {
+      headers['X-Atlassian-Token'] = 'no-check';
+    }
+  }
+
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method,
+      headers,
+      credentials: fetchCredentials,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      throw error;
+    }
+    if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      throw new ApiError('NETWORK_ERROR', `Request timed out after ${timeoutMs}ms.`);
+    }
+    throw new ApiError(
+      'NETWORK_ERROR',
+      error instanceof Error ? error.message : 'Network request failed.',
+    );
+  } finally {
+    clearTimeout(timerId);
+  }
+
+  return normalizeAtlassianJsonResponse<T>(response, baseUrl, normalizedPath);
+}
+
+export async function atlassianUploadFile<T>(options: AtlassianUploadFileOptions): Promise<T> {
+  const {
+    site,
+    credentials,
+    path,
+    formData,
+    headers: extraHeaders,
+    timeoutMs = 60_000,
+    fetchImpl = fetch,
+  } = options;
+
+  const { baseUrl, normalizedPath, url } = resolveAtlassianRequestBase(site, path);
+
+  // Do NOT set Content-Type manually so fetch sets the multipart/form-data boundary.
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'X-Atlassian-Token': 'no-check',
+    ...(extraHeaders ?? {}),
+  };
+
+  let fetchCredentials: RequestCredentials;
+  if (site.authMode === 'api_token') {
+    if (!credentials?.email || !credentials?.token) {
+      throw new ApiError(
+        'SESSION_EXPIRED',
+        'API token credentials are missing. Re-enter your email and token in Options.',
+      );
+    }
+    fetchCredentials = 'omit';
+    headers['Authorization'] = `Basic ${encodeBasicAuth(credentials.email, credentials.token)}`;
+  } else {
+    fetchCredentials = 'include';
+  }
+
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers,
+      credentials: fetchCredentials,
+      body: formData,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      throw error;
+    }
+    if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      throw new ApiError('NETWORK_ERROR', `Request timed out after ${timeoutMs}ms.`);
+    }
+    throw new ApiError(
+      'NETWORK_ERROR',
+      error instanceof Error ? error.message : 'Network request failed.',
+    );
+  } finally {
+    clearTimeout(timerId);
+  }
+
+  return normalizeAtlassianJsonResponse<T>(response, baseUrl, normalizedPath);
 }
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([

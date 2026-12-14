@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Eye,
   Link2,
   PanelLeftClose,
   PanelLeftOpen,
@@ -32,6 +33,9 @@ export interface IssueDetailHeaderProps {
   onRefresh: () => void;
   onOpenInJira: () => void;
   onScrollToTop: () => void;
+  watchers?: { watchCount: number; isWatching: boolean } | null;
+  togglingWatch?: boolean;
+  onToggleWatch?: () => void;
 }
 
 export function IssueDetailHeader({
@@ -53,6 +57,9 @@ export function IssueDetailHeader({
   onRefresh,
   onOpenInJira,
   onScrollToTop,
+  watchers,
+  togglingWatch = false,
+  onToggleWatch,
 }: IssueDetailHeaderProps) {
   const { t } = useI18n();
 
@@ -151,6 +158,29 @@ export function IssueDetailHeader({
 
       <div className="flex items-center gap-2 shrink-0">
         <div className="ads-icon-cluster" role="group" aria-label="Ticket quick actions">
+          {watchers && onToggleWatch && (
+            <button
+              type="button"
+              onClick={onToggleWatch}
+              disabled={togglingWatch}
+              aria-pressed={watchers.isWatching}
+              aria-label={watchers.isWatching ? t('detail.unwatch') : t('detail.watch')}
+              title={watchers.isWatching ? t('detail.unwatch') : t('detail.watch')}
+              className="inline-flex items-center gap-1 h-[26px] px-1.5 rounded-[4px] border-0 bg-transparent text-[11px] font-semibold tabular-nums cursor-pointer transition-colors hover:bg-[var(--ds-background-neutral-subtle-hovered)] disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-[var(--ds-border-focused,#388bff)] focus-visible:outline-offset-1"
+              style={{
+                color: watchers.isWatching
+                  ? 'var(--ds-text-brand, #0c66e4)'
+                  : 'var(--ds-icon-subtle)',
+                backgroundColor: watchers.isWatching
+                  ? 'var(--ds-background-selected, #e9f2ff)'
+                  : undefined,
+              }}
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} aria-hidden="true" />
+              <span>{watchers.watchCount}</span>
+            </button>
+          )}
+
           <AdsIconButton
             appearance="subtle"
             spacing="compact"

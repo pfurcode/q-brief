@@ -73,6 +73,20 @@ test.describe('Options Page & Settings', () => {
     ).not.toBeChecked();
   });
 
+  test('persists Issues per page in Display settings across reload', async ({ openOptions }) => {
+    const options = await openOptions('#display');
+
+    const pageSizeSelect = options.locator('#qbrief-page-size-select');
+    await expect(pageSizeSelect).toBeVisible();
+    await expect(pageSizeSelect).toHaveValue('25');
+
+    await pageSizeSelect.selectOption('10');
+    await expect(pageSizeSelect).toHaveValue('10');
+
+    await options.reload();
+    await expect(options.locator('#qbrief-page-size-select')).toHaveValue('10');
+  });
+
   test('exports and imports settings JSON', async ({ openOptions }) => {
     const options = await openOptions('#preferences');
 

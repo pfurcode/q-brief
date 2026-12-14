@@ -3,7 +3,9 @@ import { getSyncConfig, updateSyncConfig } from '../storage/repo.ts';
 import {
   DEFAULT_DISPLAY_OPTIONS,
   DEFAULT_LOCAL_STORAGE,
+  DEFAULT_PAGE_SIZE,
   DEFAULT_SYNC_STORAGE,
+  PAGE_SIZE_OPTIONS,
   SYNC_STORAGE_KEY,
   filterIssuesByEnabledSpaces,
   isSpaceEnabled,
@@ -233,6 +235,10 @@ describe('sync storage repo spaces backward-compatibility & site change reset', 
   });
 
   it('sanitizes partial or invalid display options back to defaults', () => {
+    expect(DEFAULT_PAGE_SIZE).toBe(25);
+    expect(PAGE_SIZE_OPTIONS).toEqual([10, 25, 50, 100]);
+    expect(DEFAULT_DISPLAY_OPTIONS.pageSize).toBe(25);
+
     expect(sanitizeDisplayOptions(undefined)).toEqual(DEFAULT_DISPLAY_OPTIONS);
     expect(sanitizeDisplayOptions('invalid')).toEqual(DEFAULT_DISPLAY_OPTIONS);
     expect(
@@ -246,6 +252,17 @@ describe('sync storage repo spaces backward-compatibility & site change reset', 
       showLabels: false,
       listShowAssignee: false,
     });
+  });
+
+  it('normalizes and clamps pageSize in sanitizeDisplayOptions', () => {
+    expect(sanitizeDisplayOptions({ pageSize: 50 }).pageSize).toBe(50);
+    expect(sanitizeDisplayOptions({ pageSize: 24.6 }).pageSize).toBe(25);
+    expect(sanitizeDisplayOptions({ pageSize: 3 }).pageSize).toBe(10);
+    expect(sanitizeDisplayOptions({ pageSize: -10 }).pageSize).toBe(10);
+    expect(sanitizeDisplayOptions({ pageSize: 250 }).pageSize).toBe(100);
+    expect(sanitizeDisplayOptions({ pageSize: Number.NaN }).pageSize).toBe(25);
+    expect(sanitizeDisplayOptions({ pageSize: Number.POSITIVE_INFINITY }).pageSize).toBe(25);
+    expect(sanitizeDisplayOptions({ pageSize: '50' }).pageSize).toBe(25);
   });
 
   it('resets spaces to [] when connected site changes or disconnects, but keeps them on same-site updates', async () => {

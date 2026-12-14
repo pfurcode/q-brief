@@ -3,6 +3,7 @@ import { ChevronRight, Clock, MessageSquare } from 'lucide-react';
 import { useI18n } from '../../core/i18n/index.tsx';
 import {
   matchMissingTransitionFields,
+  type IssueAttachment,
   type IssueComment,
   type IssueDetail as IssueDetailData,
   type IssueHistoryEntry,
@@ -24,6 +25,10 @@ import { AdfRenderer } from './AdfRenderer.tsx';
 import { AttachmentGallery } from './AttachmentGallery.tsx';
 import { AdsButton, AdsSectionMessage } from './ads/index.ts';
 import { Avatar } from './Avatar.tsx';
+import {
+  ApprovalBanner,
+  type AnsweringApprovalState,
+} from './issue-detail/ApprovalBanner.tsx';
 import { AssigneePicker } from './issue-detail/AssigneePicker.tsx';
 import { CustomFieldsGrid } from './issue-detail/CustomFieldsGrid.tsx';
 import {
@@ -33,14 +38,31 @@ import {
 } from './issue-detail/IssueActivitySection.tsx';
 import { IssueDetailHeader } from './issue-detail/IssueDetailHeader.tsx';
 import { LabelsEditor } from './issue-detail/LabelsEditor.tsx';
+import { ParticipantsEditor } from './issue-detail/ParticipantsEditor.tsx';
 import { TransitionFormCard } from './issue-detail/TransitionFormCard.tsx';
 import { buildIssueUrl } from './IssueRow.tsx';
+import { IssueTypeIcon } from './IssueTypeIcon.tsx';
 import { PriorityIcon } from './PriorityIcon.tsx';
 import { RelatedIssuesSection } from './RelatedIssuesSection.tsx';
 import { SlaBadge } from './SlaBadge.tsx';
 import { StatusLozenge } from './StatusLozenge.tsx';
 import { StatusTransitionMenu } from './StatusTransitionMenu.tsx';
 import { Timestamp } from './Timestamp.tsx';
+
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
+    reader.readAsDataURL(file);
+  });
+}
 
 export interface IssueDetailProps {
   issueKey: string;
@@ -103,7 +125,12 @@ export function IssueDetail({
   const [reassignQuery, setReassignQuery] = useState('');
   const [reassignResults, setReassignResults] = useState<MentionUser[]>([]);
   const [reassignLoading, setReassignLoading] = useState(false);
+  const [editingDueDate, setEditingDueDate] = useState(false);
+  const [dueDateDraft, setDueDateDraft] = useState('');
   const [updatingField, setUpdatingField] = useState(false);
+  const [togglingWatch, setTogglingWatch] = useState(false);
+  const [updatingParticipants, setUpdatingParticipants] = useState(false);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [commentOrder, setCommentOrder] = useState<'oldest' | 'newest'>('oldest');
   const [commentFilter, setCommentFilter] = useState<'all' | 'internal' | 'public'>('all');
   const [activityTab, setActivityTab] = useState<ActivityTabId>('comments');
@@ -112,7 +139,7 @@ export function IssueDetail({
   const [approvalEntries, setApprovalEntries] = useState<IssueApprovalEntry[] | null>(null);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState<string | null>(null);
-  const [answeringApprovalId, setAnsweringApprovalId] = useState<string | null>(null);
+  const [answeringApproval, setAnsweringApproval] = useState<AnsweringApprovalState | null>(null);
   const [copiedCommentId, setCopiedCommentId] = useState<string | null>(null);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [confirmDeleteCommentId, setConfirmDeleteCommentId] = useState<string | null>(null);
@@ -175,6 +202,9 @@ export function IssueDetail({
 
     if (response.ok && response.data) {
       setDetail(response.data);
+      if (response.data.approvals !== undefined) {
+        setApprovalEntries(response.data.approvals);
+      }
       setStatusOverride(null);
       setAssigneeOverride(undefined);
       setError(null);
@@ -206,7 +236,7 @@ export function IssueDetail({
     setApprovalEntries(null);
     setActivityLoading(false);
     setActivityError(null);
-    setAnsweringApprovalId(null);
+    setAnsweringApproval(null);
     setEditingCommentId(null);
     setConfirmDeleteCommentId(null);
     setDeletingCommentId(null);
@@ -217,6 +247,14 @@ export function IssueDetail({
     setStatusOverride(null);
     setAssigneeOverride(undefined);
     setEditingCustomFieldId(null);
+    setEditingDueDate(false);
+    setDueDateDraft('');
+    setUpdatingField(false);
+    setSavingCustomField(false);
+    setLoadingEditMeta(false);
+    setTogglingWatch(false);
+    setUpdatingParticipants(false);
+    setUploadingAttachment(false);
     setCustomFieldDraft('');
     setAssetPickerQuery('');
     setEditMetaFields(null);
@@ -538,6 +576,196 @@ export function IssueDetail({
     [issueKey, updatingField],
   );
 
+  const handleUpdateDueDate = useCallback(
+    async (nextDueDate: string | null) => {
+      if (updatingField) return;
+      const targetIssueKey = issueKey;
+      const normalized = nextDueDate && nextDueDate.trim() ? nextDueDate.trim() : null;
+      setUpdatingField(true);
+      setActionNotice(null);
+      const res = await sendRuntimeMessage({
+        type: 'UPDATE_ISSUE_FIELDS',
+        issueKey: targetIssueKey,
+        dueDate: normalized,
+      });
+      if (!mountedRef.current || activeIssueKeyRef.current !== targetIssueKey) return;
+      setUpdatingField(false);
+      setEditingDueDate(false);
+      if (res.ok) {
+        setDetail((prev) => (prev ? { ...prev, dueDate: normalized } : prev));
+        onNotify?.(normalized ? t('detail.dueDateUpdatedToast') : t('detail.dueDateClearedToast'));
+      } else {
+        setActionNotice({
+          message: res.error.message || t('detail.dueDateError'),
+          isValidation: false,
+        });
+      }
+    },
+    [issueKey, onNotify, t, updatingField],
+  );
+
+  const handleToggleWatch = useCallback(async () => {
+    if (togglingWatch || !detail?.watchers) return;
+    const targetIssueKey = issueKey;
+    const nextWatch = !detail.watchers.isWatching;
+    setTogglingWatch(true);
+    setActionNotice(null);
+
+    const res = await sendRuntimeMessage<{ watchCount: number; isWatching: boolean }>({
+      type: 'TOGGLE_WATCH',
+      issueKey: targetIssueKey,
+      watch: nextWatch,
+    });
+
+    if (!mountedRef.current || activeIssueKeyRef.current !== targetIssueKey) return;
+    setTogglingWatch(false);
+
+    if (res.ok && res.data) {
+      setDetail((prev) => (prev ? { ...prev, watchers: res.data } : prev));
+      onNotify?.(res.data.isWatching ? t('detail.watchingToast') : t('detail.unwatchedToast'));
+    } else {
+      setActionNotice({
+        message: res.ok
+          ? t('detail.watchError')
+          : res.error.message || t('detail.watchError'),
+        isValidation: false,
+      });
+    }
+  }, [detail?.watchers, issueKey, onNotify, t, togglingWatch]);
+
+  const handleAddParticipant = useCallback(
+    async (accountId: string) => {
+      if (updatingParticipants) return;
+      const targetIssueKey = issueKey;
+      setUpdatingParticipants(true);
+      setActionNotice(null);
+
+      const res = await sendRuntimeMessage<MentionUser[]>({
+        type: 'ADD_JSM_PARTICIPANT',
+        issueKey: targetIssueKey,
+        accountId,
+      });
+
+      if (!mountedRef.current || activeIssueKeyRef.current !== targetIssueKey) return;
+      setUpdatingParticipants(false);
+
+      if (res.ok && Array.isArray(res.data)) {
+        setDetail((prev) => (prev ? { ...prev, participants: res.data } : prev));
+      } else {
+        setActionNotice({
+          message: res.ok
+            ? t('detail.addParticipantError')
+            : res.error.message || t('detail.addParticipantError'),
+          isValidation: false,
+        });
+      }
+    },
+    [issueKey, t, updatingParticipants],
+  );
+
+  const handleRemoveParticipant = useCallback(
+    async (accountId: string) => {
+      if (updatingParticipants) return;
+      const targetIssueKey = issueKey;
+      setUpdatingParticipants(true);
+      setActionNotice(null);
+
+      const res = await sendRuntimeMessage<MentionUser[]>({
+        type: 'REMOVE_JSM_PARTICIPANT',
+        issueKey: targetIssueKey,
+        accountId,
+      });
+
+      if (!mountedRef.current || activeIssueKeyRef.current !== targetIssueKey) return;
+      setUpdatingParticipants(false);
+
+      if (res.ok && Array.isArray(res.data)) {
+        setDetail((prev) => (prev ? { ...prev, participants: res.data } : prev));
+      } else {
+        setActionNotice({
+          message: res.ok
+            ? t('detail.removeParticipantError')
+            : res.error.message || t('detail.removeParticipantError'),
+          isValidation: false,
+        });
+      }
+    },
+    [issueKey, t, updatingParticipants],
+  );
+
+  const handleUploadAttachments = useCallback(
+    async (files: FileList) => {
+      if (uploadingAttachment || files.length === 0) return;
+      const targetIssueKey = issueKey;
+      setUploadingAttachment(true);
+      setActionNotice(null);
+
+      let uploadedAny = false;
+      try {
+        for (const file of Array.from(files)) {
+          if (file.size > MAX_ATTACHMENT_BYTES) {
+            setActionNotice({
+              message: t('detail.attachmentTooLarge'),
+              isValidation: false,
+            });
+            continue;
+          }
+
+          let dataBase64: string;
+          try {
+            dataBase64 = await readFileAsBase64(file);
+          } catch {
+            if (!mountedRef.current || activeIssueKeyRef.current !== targetIssueKey) return;
+            setActionNotice({
+              message: t('detail.fileReadError', { filename: file.name }),
+              isValidation: false,
+            });
+            continue;
+          }
+
+          if (!mountedRef.current || activeIssueKeyRef.current !== targetIssueKey) return;
+
+          const res = await sendRuntimeMessage<IssueAttachment[]>({
+            type: 'UPLOAD_ATTACHMENT',
+            issueKey: targetIssueKey,
+            filename: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            dataBase64,
+          });
+
+          if (!mountedRef.current || activeIssueKeyRef.current !== targetIssueKey) return;
+
+          if (res.ok && Array.isArray(res.data)) {
+            const added = res.data;
+            setDetail((prev) => {
+              if (!prev) return prev;
+              const existing = prev.attachments ?? [];
+              const existingIds = new Set(existing.map((a) => a.id));
+              const merged = [...existing, ...added.filter((a) => !existingIds.has(a.id))];
+              return { ...prev, attachments: merged };
+            });
+            uploadedAny = true;
+          } else {
+            setActionNotice({
+              message: res.ok
+                ? t('detail.uploadAttachmentError')
+                : res.error.message || t('detail.uploadAttachmentError'),
+              isValidation: false,
+            });
+          }
+        }
+      } finally {
+        if (mountedRef.current && activeIssueKeyRef.current === targetIssueKey) {
+          setUploadingAttachment(false);
+          if (uploadedAny) {
+            onNotify?.(t('detail.attachmentUploadedToast'));
+          }
+        }
+      }
+    },
+    [issueKey, onNotify, t, uploadingAttachment],
+  );
+
   const handleAssign = useCallback(
     async (
       accountId: string | null,
@@ -758,6 +986,7 @@ export function IssueDetail({
   const canAssign = detail?.permissions ? detail.permissions.canAssign : true;
   const canComment = detail?.permissions ? detail.permissions.canComment : true;
   const canEdit = detail?.permissions ? detail.permissions.canEdit : false;
+  const canAttach = detail?.permissions ? (detail.permissions.canAttach ?? canEdit) : canEdit;
   const canLogWork = detail?.permissions ? (detail.permissions.canLogWork ?? true) : true;
   const commentContextLoading = !detail && !isJsmTicket;
 
@@ -800,17 +1029,23 @@ export function IssueDetail({
       if (kind === 'select' || kind === 'multiselect') {
         setCustomFieldDraft(kind === 'multiselect' ? [] : '');
         if (!editMetaFields && !loadingEditMeta) {
+          const targetIssueKey = issueKey;
           setLoadingEditMeta(true);
           try {
             const res = await sendRuntimeMessage<TransitionRequiredField[]>({
               type: 'GET_EDIT_FIELDS',
-              issueKey,
+              issueKey: targetIssueKey,
             });
+            if (!mountedRef.current || activeIssueKeyRef.current !== targetIssueKey) {
+              return;
+            }
             if (res.ok && Array.isArray(res.data)) {
               setEditMetaFields(res.data);
             }
           } finally {
-            setLoadingEditMeta(false);
+            if (mountedRef.current && activeIssueKeyRef.current === targetIssueKey) {
+              setLoadingEditMeta(false);
+            }
           }
         }
         return;
@@ -828,17 +1063,21 @@ export function IssueDetail({
       payload: { value?: unknown; assetObjectIds?: string[] },
     ) => {
       if (savingCustomField) return;
+      const targetIssueKey = issueKey;
       setSavingCustomField(true);
       setActionNotice(null);
       try {
         const res = await sendRuntimeMessage<{ updated: boolean }>({
           type: 'UPDATE_CUSTOM_FIELD',
-          issueKey,
+          issueKey: targetIssueKey,
           fieldId,
           kind: kind === 'user' ? 'other' : kind,
           value: payload.value ?? null,
           ...(payload.assetObjectIds ? { assetObjectIds: payload.assetObjectIds } : {}),
         });
+        if (!mountedRef.current || activeIssueKeyRef.current !== targetIssueKey) {
+          return;
+        }
         if (!res.ok) {
           setActionNotice({
             message: res.error.message || 'Could not update custom field.',
@@ -850,7 +1089,7 @@ export function IssueDetail({
         setAssetPickerQuery('');
         await fetchDetail();
       } finally {
-        if (mountedRef.current) {
+        if (mountedRef.current && activeIssueKeyRef.current === targetIssueKey) {
           setSavingCustomField(false);
         }
       }
@@ -925,10 +1164,11 @@ export function IssueDetail({
 
   const handleAnswerApproval = useCallback(
     async (approvalId: string, decision: 'approve' | 'decline') => {
-      if (answeringApprovalId) return;
+      if (answeringApproval) return;
       const targetKey = issueKey;
-      setAnsweringApprovalId(approvalId);
+      setAnsweringApproval({ id: approvalId, decision });
       setActivityError(null);
+      setActionNotice(null);
       const res = await sendRuntimeMessage<IssueApprovalEntry>({
         type: 'ANSWER_APPROVAL',
         issueKey: targetKey,
@@ -936,16 +1176,23 @@ export function IssueDetail({
         decision,
       });
       if (!mountedRef.current || activeIssueKeyRef.current !== targetKey) return;
-      setAnsweringApprovalId(null);
+      setAnsweringApproval(null);
       if (res.ok && res.data) {
         setApprovalEntries((prev) =>
           (prev ?? []).map((ap) => (ap.id === approvalId ? res.data! : ap)),
         );
+        onNotify?.(
+          decision === 'approve' ? t('approvals.approvedToast') : t('approvals.declinedToast'),
+        );
+        onIssueMutated?.(targetKey);
+        void fetchDetail();
       } else {
-        setActivityError(res.ok ? 'Unable to submit approval.' : res.error.message);
+        const msg = res.ok ? t('approvals.submitError') : res.error.message;
+        setActivityError(msg);
+        setActionNotice({ message: msg, isValidation: false });
       }
     },
-    [answeringApprovalId, issueKey],
+    [answeringApproval, fetchDetail, issueKey, onIssueMutated, onNotify, t],
   );
 
   const sortedHistory = useMemo(() => {
@@ -1077,6 +1324,9 @@ export function IssueDetail({
         onRefresh={() => void fetchDetail()}
         onOpenInJira={handleOpenInJira}
         onScrollToTop={() => scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}
+        watchers={detail?.watchers ?? null}
+        togglingWatch={togglingWatch}
+        onToggleWatch={detail?.watchers ? () => void handleToggleWatch() : undefined}
       />
 
       {/* Main Scroll Body */}
@@ -1261,6 +1511,17 @@ export function IssueDetail({
             </div>
           ) : null}
 
+          {/* Prominent pending approval banner (JSM) */}
+          {approvalEntries && approvalEntries.length > 0 && (
+            <ApprovalBanner
+              approvals={approvalEntries}
+              answeringApproval={answeringApproval}
+              onAnswerApproval={(approvalId, decision) =>
+                void handleAnswerApproval(approvalId, decision)
+              }
+            />
+          )}
+
           {/* Always-visible compact SLA strip (JSM) */}
           {display.showSlas && detail?.slas && detail.slas.length > 0 && (
             <section
@@ -1293,6 +1554,7 @@ export function IssueDetail({
               display.showAssignee ||
               display.showDates ||
               display.showLabels ||
+              Boolean(isJsmTicket && detail) ||
               Boolean(detail && displayedCustomFields.length > 0)) && (
               <section
                 className="rounded-[3px] border overflow-hidden"
@@ -1375,8 +1637,168 @@ export function IssueDetail({
                         />
                       )}
 
+                      {isJsmTicket && detail && (
+                        <ParticipantsEditor
+                          issueKey={issueKey}
+                          participants={detail.participants ?? []}
+                          loading={loading}
+                          updating={updatingParticipants}
+                          hasRowsBelow={Boolean(
+                            display.showDates ||
+                              display.showLabels ||
+                              displayedCustomFields.length > 0,
+                          )}
+                          onAddParticipant={(accountId) => void handleAddParticipant(accountId)}
+                          onRemoveParticipant={(accountId) =>
+                            void handleRemoveParticipant(accountId)
+                          }
+                        />
+                      )}
+
                       {display.showDates && (
                         <>
+                          {(detail?.dueDate || canEdit) && (
+                            <div className="flex flex-col gap-0.5 min-w-0">
+                              <dt
+                                className="text-[12px] font-medium leading-[16px]"
+                                style={{ color: 'var(--ds-text-subtle)' }}
+                              >
+                                {detail?.requestType ? t('detail.requestType') : t('detail.issueType')}
+                              </dt>
+                              <dd className="flex items-center gap-1.5 min-w-0 m-0 min-h-[20px]">
+                                <IssueTypeIcon
+                                  name={activeIssue.issueType.name}
+                                  iconUrl={activeIssue.issueType.iconUrl}
+                                  size={14}
+                                />
+                                <span
+                                  className="truncate font-medium"
+                                  style={{ color: 'var(--ds-text)' }}
+                                  title={detail?.requestType ?? activeIssue.issueType.name}
+                                >
+                                  {detail?.requestType ?? activeIssue.issueType.name}
+                                </span>
+                              </dd>
+                            </div>
+                          )}
+
+                          {(detail?.dueDate || canEdit) && (
+                            <div className="flex flex-col gap-0.5 min-w-0">
+                              <dt
+                                className="text-[12px] font-medium leading-[16px]"
+                                style={{ color: 'var(--ds-text-subtle)' }}
+                              >
+                                {t('detail.dueDate')}
+                              </dt>
+                              <dd className="m-0 leading-[20px] flex items-center gap-1.5 min-w-0">
+                                {editingDueDate && canEdit ? (
+                                  <div
+                                    className="flex items-center gap-1 min-w-0"
+                                    onBlur={(e) => {
+                                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                                        if (updatingField) return;
+                                        const nextVal = dueDateDraft.trim() || null;
+                                        if (nextVal !== (detail?.dueDate ?? null)) {
+                                          void handleUpdateDueDate(nextVal);
+                                        } else {
+                                          setEditingDueDate(false);
+                                        }
+                                      }
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') {
+                                        e.stopPropagation();
+                                        setEditingDueDate(false);
+                                      }
+                                    }}
+                                  >
+                                    <input
+                                      type="date"
+                                      aria-label={t('detail.dueDate')}
+                                      value={dueDateDraft}
+                                      disabled={updatingField}
+                                      autoFocus
+                                      onChange={(e) => setDueDateDraft(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          const nextVal = dueDateDraft.trim() || null;
+                                          if (nextVal !== (detail?.dueDate ?? null)) {
+                                            void handleUpdateDueDate(nextVal);
+                                          } else {
+                                            setEditingDueDate(false);
+                                          }
+                                        }
+                                      }}
+                                      className="h-6 px-1.5 rounded-[3px] border text-[12px] bg-[var(--ds-background-input)] text-[var(--ds-text)] border-[var(--ds-border-input)]"
+                                    />
+                                    {detail?.dueDate && (
+                                      <button
+                                        type="button"
+                                        disabled={updatingField}
+                                        onClick={() => void handleUpdateDueDate(null)}
+                                        className="border-0 bg-transparent px-1 text-[11px] cursor-pointer hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--ds-border-focused,#388bff)] rounded-[2px]"
+                                        style={{ color: 'var(--ds-text-subtlest)' }}
+                                      >
+                                        {t('common.clear')}
+                                      </button>
+                                    )}
+                                  </div>
+                                ) : detail?.dueDate ? (
+                                  (() => {
+                                    const d = new Date();
+                                    const todayIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                                    const isOverdue =
+                                      displayedStatus?.categoryKey !== 'done' &&
+                                      detail.dueDate < todayIso;
+                                    const content = (
+                                      <Timestamp
+                                        value={detail.dueDate}
+                                        dateOnly
+                                        className="max-w-full truncate leading-[20px]"
+                                        style={
+                                          isOverdue
+                                            ? { color: 'var(--ds-text-danger)', fontWeight: 600 }
+                                            : undefined
+                                        }
+                                      />
+                                    );
+                                    return canEdit ? (
+                                      <button
+                                        type="button"
+                                        disabled={updatingField}
+                                        onClick={() => {
+                                          setDueDateDraft(detail.dueDate ?? '');
+                                          setEditingDueDate(true);
+                                        }}
+                                        title={t('detail.editDueDate')}
+                                        className="border-0 bg-transparent p-0 m-0 inline-flex items-center text-left cursor-pointer hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--ds-border-focused,#388bff)] rounded-[2px]"
+                                        style={{ color: 'var(--ds-text)' }}
+                                      >
+                                        {content}
+                                      </button>
+                                    ) : (
+                                      content
+                                    );
+                                  })()
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={updatingField}
+                                    onClick={() => {
+                                      setDueDateDraft('');
+                                      setEditingDueDate(true);
+                                    }}
+                                    className="border-0 bg-transparent p-0 m-0 text-[12px] cursor-pointer hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--ds-border-focused,#388bff)] rounded-[2px]"
+                                    style={{ color: 'var(--ds-text-subtlest)' }}
+                                  >
+                                    {t('detail.addDate')}
+                                  </button>
+                                )}
+                              </dd>
+                            </div>
+                          )}
+
                           <div className="flex flex-col gap-0.5 min-w-0">
                             <dt
                               className="text-[12px] font-medium leading-[16px]"
@@ -1424,7 +1846,10 @@ export function IssueDetail({
                           canEdit={canEdit}
                           updatingField={updatingField}
                           hasRowsAbove={Boolean(
-                            display.showReporter || display.showAssignee || display.showDates,
+                            display.showReporter ||
+                              display.showAssignee ||
+                              Boolean(isJsmTicket && detail) ||
+                              display.showDates,
                           )}
                           onUpdateLabels={(next) => void handleUpdateLabels(next)}
                         />
@@ -1599,11 +2024,13 @@ export function IssueDetail({
 
           {display.showAttachments &&
             detail &&
-            detail.attachments &&
-            detail.attachments.length > 0 && (
+            ((detail.attachments && detail.attachments.length > 0) || canAttach) && (
               <AttachmentGallery
-                attachments={detail.attachments}
+                attachments={detail.attachments ?? []}
                 issueUrl={issueUrl}
+                canUpload={canAttach}
+                uploading={uploadingAttachment}
+                onUploadFiles={(files) => void handleUploadAttachments(files)}
                 labels={{
                   attachments: t('attachments.title'),
                   previewImage: t('attachments.previewImage'),
@@ -1612,6 +2039,8 @@ export function IssueDetail({
                   previousImage: t('attachments.previousImage'),
                   nextImage: t('attachments.nextImage'),
                   previewUnavailable: t('attachments.previewUnavailable'),
+                  uploadAttachment: t('detail.uploadAttachment'),
+                  uploadingAttachment: t('detail.uploadingAttachment'),
                 }}
               />
             )}
@@ -1645,7 +2074,7 @@ export function IssueDetail({
             sortedWorklogs={sortedWorklogs}
             sortedApprovals={sortedApprovals}
             unifiedActivity={unifiedActivity}
-            answeringApprovalId={answeringApprovalId}
+            answeringApproval={answeringApproval}
             copiedCommentId={copiedCommentId}
             editingCommentId={editingCommentId}
             setEditingCommentId={setEditingCommentId}
